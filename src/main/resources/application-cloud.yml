@@ -1,0 +1,4 @@
+rocketmq:
+  name-server: ${ROCKETMQ_NAME_SERVER}
+  producer:
+    group: seckill-order-producer-develop

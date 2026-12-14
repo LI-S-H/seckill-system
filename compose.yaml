@@ -1,0 +1,38 @@
+name: seckill
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: seckill-mysql-develop
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?}
+      MYSQL_DATABASE: seckill_system
+      MYSQL_USER: seckill
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?}
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:${MYSQL_PORT}:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./sql/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql -h127.0.0.1 -useckill seckill_system -e 'SELECT id FROM tb_seckill_order LIMIT 0'"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    container_name: seckill-redis-develop
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass $$REDIS_PASSWORD"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT}:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$REDIS_PASSWORD redis-cli ping | grep PONG"]
+      interval: 5s
+      retries: 10
+volumes:
+  mysql-data:
+  redis-data:

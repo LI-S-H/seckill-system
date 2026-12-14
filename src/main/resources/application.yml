@@ -1,0 +1,25 @@
+server:
+  address: 127.0.0.1
+  port: ${APP_PORT:18089}
+spring:
+  application:
+    name: seckill-system
+  config:
+    import: optional:file:./.env[.properties]
+  datasource:
+    url: jdbc:mysql://127.0.0.1:${MYSQL_PORT}/seckill_system?connectionTimeZone=Asia/Shanghai&allowPublicKeyRetrieval=true&sslMode=DISABLED
+    username: seckill
+    password: ${MYSQL_PASSWORD}
+  data:
+    redis:
+      host: 127.0.0.1
+      port: ${REDIS_PORT}
+      password: ${REDIS_PASSWORD}
+  jackson:
+    default-property-inclusion: non_null
+    deserialization:
+      accept-float-as-int: false
+seckill:
+  login:
+    code-ttl: 60s
+    token-ttl: 30m
