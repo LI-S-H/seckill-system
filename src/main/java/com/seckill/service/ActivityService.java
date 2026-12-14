@@ -1,5 +1,6 @@
 package com.seckill.service;
 
+import com.seckill.config.SeckillProperties;
 import com.seckill.dto.ActivityDetail;
 import com.seckill.dto.CreateActivity;
 import com.seckill.dto.CreateProduct;
@@ -8,14 +9,18 @@ import com.seckill.entity.SeckillActivity;
 import com.seckill.mapper.ActivityMapper;
 import com.seckill.mapper.ProductMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.server.ResponseStatusException;
 
-import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.List;
 
 import static org.springframework.http.HttpStatus.*;
 
@@ -25,6 +30,14 @@ public class ActivityService {
     private static final int DRAFT = 0;
     private static final int PUBLISHED = 1;
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    private static final DefaultRedisScript<Long> PUBLISH = new DefaultRedisScript<>();
+
+    static {
+        PUBLISH.setLocation(new ClassPathResource("lua/publish.lua"));
+        PUBLISH.setResultType(Long.class);
+    }
+
+    private final SeckillProperties properties;
     private final ActivityMapper mapper;
     private final ProductMapper productMapper;
     private final StringRedisTemplate redis;
@@ -64,35 +77,56 @@ public class ActivityService {
         return draft.getId();
     }
 
-    /** 同一活动只允许首次发布初始化库存。Redis 异常时回滚数据库的发布状态。 */
+    /** 只有草稿首次发布并提交成功后才能开放抢购。预热失败时保持关闭，禁止用可能滞后的数据库余量自动补写。 */
     @Transactional
     public void publish(long id) {
         ActivityDetail activity = find(id);
+        boolean ended = !activity.getEndTime().isAfter(LocalDateTime.now(ZONE));
         if (activity.getStatus() == PUBLISHED) {
+            if (!ended) {
+                publishCache(activity, "activate");
+            }
             return;
         }
-        Duration ttl = Duration.between(LocalDateTime.now(ZONE), activity.getEndTime());
-        if (activity.getStatus() != DRAFT || ttl.toMillis() <= 0) {
+        if (activity.getStatus() != DRAFT || ended) {
             throw new ResponseStatusException(CONFLICT, "已关闭或已结束的活动不能发布");
         }
-        if (mapper.publishDraft(id) == 1) {
-            // Redis 写成功而数据库提交失败时，重试沿用首次写入值。
-            redis.opsForValue().setIfAbsent(stockKey(id), activity.getStock().toString(), ttl);
+        if (mapper.publishDraft(id) != 1) {
+            publishCache(activity, "activate");
+            return;
+        }
+        // 事务内只写临时键。若数据库回滚，抢购脚本无法读到它，临时键到期自动清理。
+        publishCache(activity, "prepare");
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                publishCache(activity, "activate");
+            }
+        });
+    }
+
+    /** 发布重试只允许切换已准备好的临时键，不能根据数据库重新预扣或恢复库存。 */
+    private void publishCache(ActivityDetail activity, String phase) {
+        long id = activity.getId();
+        long begin = activity.getBeginTime().atZone(ZONE).toInstant().toEpochMilli();
+        long end = activity.getEndTime().atZone(ZONE).toInstant().toEpochMilli();
+        long expires = Math.addExact(end, properties.retention().toMillis());
+        List<String> keys = List.of(SeckillProperties.activityKey(id), SeckillProperties.preparingKey(id));
+        Long ready = redis.execute(PUBLISH, keys, phase, Long.toString(begin), Long.toString(end),
+                activity.getStock().toString(), Long.toString(expires), activity.getInitialStock().toString());
+        if (!Long.valueOf(1).equals(ready)) {
+            throw new ResponseStatusException(SERVICE_UNAVAILABLE, "活动缓存未就绪，请核对库存");
         }
     }
 
-    /** 只展示已发布活动。结束后库存键自然过期，展示数据库剩余库存。 */
+    /** 已发布活动在结束前读取实时库存，结束后仍展示数据库余量，缓存保留供后续核对。 */
     public ActivityDetail detail(long id) {
         ActivityDetail activity = find(id);
         if (activity.getStatus() != PUBLISHED) {
             throw new ResponseStatusException(NOT_FOUND, "活动未发布");
         }
         if (activity.getEndTime().isAfter(LocalDateTime.now(ZONE))) {
-            String stock = redis.opsForValue().get(stockKey(id));
-            if (stock == null) {
-                throw new ResponseStatusException(SERVICE_UNAVAILABLE, "活动库存暂不可用");
-            }
-            activity.setStock(Integer.valueOf(stock));
+            activity.setStock(stock(id));
         }
         return activity;
     }
@@ -105,7 +139,23 @@ public class ActivityService {
         return activity;
     }
 
-    private String stockKey(long id) {
-        return "seckill:stock:{" + id + "}";
+    /** 旧版 String 仅用于展示，不能用它重新初始化抢购库存。 */
+    private int stock(long id) {
+        String stock = redis.<String, String>opsForHash().get(SeckillProperties.activityKey(id), "stock");
+        if (stock == null) {
+            stock = redis.opsForValue().get("seckill:stock:{" + id + "}");
+        }
+        if (stock == null) {
+            throw new ResponseStatusException(SERVICE_UNAVAILABLE, "活动库存暂不可用");
+        }
+        try {
+            int remaining = Integer.parseInt(stock);
+            if (remaining >= 0) {
+                return remaining;
+            }
+        } catch (NumberFormatException ignored) {
+            // 库存损坏属于服务异常，不能被全局参数校验误报成手机号错误。
+        }
+        throw new ResponseStatusException(SERVICE_UNAVAILABLE, "活动库存异常");
     }
 }

@@ -20,6 +20,9 @@ spring:
     deserialization:
       accept-float-as-int: false
 seckill:
+  reservation:
+    retention: 24h
+    retry-delay: 5s
   login:
     code-ttl: 60s
     token-ttl: 30m

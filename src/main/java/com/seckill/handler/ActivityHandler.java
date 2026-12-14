@@ -4,6 +4,7 @@ import com.seckill.controller.ActivityController;
 import com.seckill.result.Result;
 import org.springframework.core.annotation.Order;
 import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.data.redis.RedisSystemException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -27,7 +28,7 @@ public class ActivityHandler {
         return ResponseEntity.badRequest().body(Result.fail("请检查名称、编号、整数金额、库存和时间格式"));
     }
 
-    @ExceptionHandler(RedisConnectionFailureException.class)
+    @ExceptionHandler({RedisConnectionFailureException.class, RedisSystemException.class})
     public ResponseEntity<Result> unavailable() {
         return ResponseEntity.status(503).body(Result.fail("库存服务暂不可用，请稍后重试"));
     }

@@ -1,0 +1,32 @@
+-- KEYS: 正式活动键、临时键。ARGV: 阶段、开始、结束、库存、过期时间、库存上限。
+local active, preparing = KEYS[1], KEYS[2]
+if ARGV[1] == 'prepare' then
+    if redis.call('EXISTS', active) == 1 then
+        return 0
+    end
+    redis.call('HSET', preparing, 'beginTime', ARGV[2], 'endTime', ARGV[3], 'stock', ARGV[4])
+    return redis.call('PEXPIREAT', preparing, ARGV[5])
+end
+
+-- 只有 MySQL 已提交才进入该分支。并发重试优先保留已开放场次的实时余量。
+local source = active
+if redis.call('EXISTS', active) == 0 then
+    source = preparing
+end
+
+if redis.call('TYPE', source).ok ~= 'hash' then
+    return 0
+end
+
+local fields = redis.call('HMGET', source, 'beginTime', 'endTime', 'stock')
+if fields[1] ~= ARGV[2] or fields[2] ~= ARGV[3] or not fields[3]
+    or not string.match(fields[3], '^%d+$') or tonumber(fields[3]) > tonumber(ARGV[6])
+    or redis.call('PEXPIRETIME', source) <= tonumber(ARGV[3]) then
+    return 0
+end
+
+if source == preparing then
+    -- 重命名沿用绝对过期时间，成功后临时键消失。
+    return redis.call('RENAMENX', preparing, active)
+end
+return 1

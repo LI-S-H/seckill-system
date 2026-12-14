@@ -4,6 +4,8 @@ import com.seckill.dto.CreateActivity;
 import com.seckill.dto.CreateProduct;
 import com.seckill.result.Result;
 import com.seckill.service.ActivityService;
+import com.seckill.service.SeckillService;
+import com.seckill.utils.UserHolder;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Positive;
 import lombok.RequiredArgsConstructor;
@@ -13,6 +15,13 @@ import org.springframework.web.bind.annotation.*;
 @RequiredArgsConstructor
 public class ActivityController {
     private final ActivityService service;
+    private final SeckillService seckillService;
+
+    /** 只接受路径中的活动编号，用户身份取自登录会话。受理后返回订单号和处理状态。 */
+    @PostMapping("/activities/{id}/seckill")
+    public Result seckill(@PathVariable @Positive long id) {
+        return Result.ok(seckillService.reserve(id, UserHolder.getUser().getId()));
+    }
 
     /** 创建商品并返回商品编号。 */
     @PostMapping("/admin/products")
