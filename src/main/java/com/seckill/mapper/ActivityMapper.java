@@ -2,11 +2,17 @@ package com.seckill.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.seckill.dto.ActivityDetail;
+import com.seckill.dto.OrderTerms;
 import com.seckill.entity.SeckillActivity;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 public interface ActivityMapper extends BaseMapper<SeckillActivity> {
+    /**
+     * 根据活动编号读取活动详情。
+     * @param id
+     * @return 活动详情
+     */
     @Select("""
             SELECT a.id, a.product_id, p.name AS product_name, a.title, p.original_price,
                    a.seckill_price, a.initial_stock, a.stock, a.begin_time, a.end_time, a.status
@@ -18,4 +24,12 @@ public interface ActivityMapper extends BaseMapper<SeckillActivity> {
     /** 只有首个将草稿更新为已发布的请求可初始化库存。 */
     @Update("UPDATE tb_seckill_activity SET status = 1 WHERE id = #{id} AND status = 0")
     int publishDraft(long id);
+
+    /** 根据活动编号读取商品和价格。已受理的消息不以消费时的余量判断抢购资格。 */
+    @Select("SELECT product_id, seckill_price FROM tb_seckill_activity WHERE id = #{id}")
+    OrderTerms findOrderTerms(long id);
+
+    /** 扣减库存。 */
+    @Update("UPDATE tb_seckill_activity SET stock = stock - 1 WHERE id = #{id} AND stock > 0")
+    int deductStock(long activityId);
 }
