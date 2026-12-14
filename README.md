@@ -1,21 +1,79 @@
-# 限时抢购与订单交易系统
+<div align="center">
+  <h1>高并发限时抢购与订单交易系统</h1>
+  <p><strong>同一件商品，多场限时抢购。每场活动独立定价、排期和分配库存。</strong></p>
+  <p>
+    <img src="https://img.shields.io/badge/Java-21-ED8B00?logo=openjdk&logoColor=white" alt="Java 21" />
+    <img src="https://img.shields.io/badge/Spring%20Boot-3.5-6DB33F?logo=springboot&logoColor=white" alt="Spring Boot 3.5" />
+    <img src="https://img.shields.io/badge/MyBatis--Plus-3.5-2864BC" alt="MyBatis-Plus 3.5" />
+    <img src="https://img.shields.io/badge/MySQL-8.4-4479A1?logo=mysql&logoColor=white" alt="MySQL 8.4" />
+    <img src="https://img.shields.io/badge/Redis-7-DC382D?logo=redis&logoColor=white" alt="Redis 7" />
+  </p>
+  <p>
+    <a href="#overview">项目介绍</a> ·
+    <a href="#features">功能模块</a> ·
+    <a href="#architecture">系统架构</a> ·
+    <a href="#start">快速开始</a> ·
+    <a href="#tests">测试验证</a> ·
+    <a href="#roadmap">后续规划</a>
+  </p>
+</div>
 
-基于 Java 21、Spring Boot 3.5.8、MyBatis-Plus、MySQL 8.4 和 Redis 7 的秒杀后端。当前版本可以完成验证码登录、录入商品、创建活动、发布库存和查看活动详情。订单表已建好，抢购下单、异步消费、支付与超时取消仍在开发计划中。
+<a id="overview"></a>
+## ✨ 项目介绍
 
-## 当前业务流程
+这是一个以电商限时促销为场景的 Java 后端项目。当前版本覆盖从用户登录、商品录入到活动发布和库存预热的完整准备流程。开发者可以通过 HTTP 接口创建多场活动，观察 MySQL 中的发布状态和 Redis 中的库存如何变化。
 
-1. 调用 `POST /user/code` 和 `POST /user/login` 完成登录。首次登录自动注册，`GET /user/me` 可验证会话。
-2. 创建商品，使用返回的商品 ID 创建活动草稿。同一商品可以参加多场活动，每场活动拥有独立库存。
-3. 发布活动时，MySQL 仅允许草稿转为已发布，Redis 用 `SET NX` 初始化库存。再次发布同一活动不会覆盖剩余数量。
-4. 登录后可查看已发布活动。发布状态只决定可见性，抢购时还需校验活动起止时间。
+例如，同一款耳机上午和晚上各参加一场秒杀。商品资料只录入一次，两场活动各自持有一个活动 ID。
 
-## 开发环境
+| 场次 | 活动 ID | 抢购时段 | 秒杀价 | 初始库存 | Redis 库存键 |
+| --- | --- | --- | ---: | ---: | --- |
+| 上午场 | 1001 | 10:00–12:00 | ¥99 | 100 件 | `seckill:stock:{1001}` |
+| 晚间场 | 1002 | 20:00–22:00 | ¥89 | 50 件 | `seckill:stock:{1002}` |
 
-准备 JDK 21、Maven 3.9 和 Docker Compose。以下 PowerShell 命令从仓库根目录执行。默认服务仅监听本机，所有管理接口当前只检查登录，适用于本地学习与联调。
+**创建和发布有不同的语义。** 即使两次提交的活动内容完全相同，系统也会创建两场独立活动。对上午场重复调用发布接口时，系统沿用原库存，晚间场的状态和库存不受影响。
 
-## 启动
+<a id="features"></a>
+## 🧭 功能模块
 
-首次启动时用下方命令生成本地 `.env`，Git 会忽略此文件。已有数据卷依赖原凭据，请保留原文件。
+| 模块 | 主要行为 | 代码入口 |
+| --- | --- | --- |
+| 用户认证 | 手机验证码登录，首次登录自动注册。验证码 60 秒内有效，校验成功后立即失效 | [UserServiceImpl](src/main/java/com/seckill/service/impl/UserServiceImpl.java) |
+| 会话管理 | 通过 `authorization` 请求头恢复用户身份，有效会话续期至 30 分钟 | [RefreshInterceptor](src/main/java/com/seckill/interceptor/RefreshInterceptor.java) |
+| 商品管理 | 录入商品名称和原价，MyBatis-Plus 回填数据库生成的商品 ID | [ProductMapper](src/main/java/com/seckill/mapper/ProductMapper.java) |
+| 活动管理 | 校验商品上架状态、活动价格和起止时间，保存草稿并分配场次库存 | [ActivityService](src/main/java/com/seckill/service/ActivityService.java) |
+| 库存预热 | 首次发布时初始化 Redis 库存，活动结束前从 Redis 读取剩余数量 | [ActivityMapper](src/main/java/com/seckill/mapper/ActivityMapper.java) |
+
+<a id="architecture"></a>
+## 🏗️ 系统架构
+
+应用采用 Spring Boot 单体架构。MySQL 保存商品和活动记录，Redis 保存验证码、登录会话和每场活动的可用库存。
+
+```mermaid
+flowchart LR
+    Client["HTTP 客户端"] --> Auth["登录与会话校验"]
+    Auth --> Service["商品与活动服务"]
+    Auth --> Redis[("Redis")]
+    Service -->|商品、草稿、发布状态| DB[("MySQL")]
+    Service -->|初始化和查询库存| Redis
+```
+
+### 一次发布如何避免重复写库存
+
+1. **保存草稿**。创建活动时，系统将初始库存和剩余库存设为相同数量。此时 Redis 中还没有对应的库存键，详情接口返回 `404`。
+2. **发布活动**。MySQL 按活动 ID 和草稿状态执行条件更新。只有更新成功的请求才会初始化库存。发布后可以查看详情，实际开抢时间由活动的起止时间定义。
+3. **保留剩余库存**。Redis 使用 `SET NX` 写入初始值，已有键不会被覆盖。库存键的有效期按距离活动结束的剩余时间设置。活动结束后，详情接口读取 MySQL 中的库存。
+
+如果活动还未结束但库存键已缺失，详情接口返回 `503`，避免将初始库存误当作剩余库存。MySQL 事务无法回滚已完成的 Redis 写入，跨存储故障恢复是后续交易链路需要处理的问题。
+
+<a id="start"></a>
+## 🚀 快速开始
+
+准备 JDK 21、Maven 3.9 和 Docker Compose。在仓库根目录打开 PowerShell，默认服务地址为 `http://127.0.0.1:18089`。本地演示无需短信服务或 RocketMQ。
+
+<details>
+<summary><strong>1. 生成本地配置并启动 MySQL、Redis 和后端</strong></summary>
+
+首次运行会生成 Git 忽略的 `.env`。已有数据卷依赖其中的凭据，请保留该文件。
 
 ```powershell
 if (!(Test-Path .env)) {
@@ -30,13 +88,14 @@ mvn.cmd package
 java -jar target/seckill-system-0.0.1-SNAPSHOT.jar
 ```
 
-MySQL 和 Redis 仅映射到本机。MySQL 首次初始化空卷时运行 `sql/001_init.sql`，创建用户、商品、活动、订单四张表。重启不会重新执行脚本。使用 `docker compose stop` 暂停容器并保留数据。应用在前台时按 Ctrl+C 停止。
+MySQL 只在首次初始化空数据卷时执行[建表脚本](sql/001_init.sql)。按 Ctrl+C 停止前台应用，运行 `docker compose stop` 暂停数据库和缓存并保留数据卷。
 
-`mvn.cmd test` 使用上述独立开发库和 Redis，创建或复用测试手机号 13900000001，并生成短期会话和测试序列。请勿指向生产环境。
+</details>
 
-## 验证登录
+<details>
+<summary><strong>2. 登录并获取测试会话</strong></summary>
 
-仅本机开发使用，验证码存入 Redis，有效期 60 秒。未接入短信。以下示例在另一 PowerShell 窗口执行，不会打印令牌或验证码。
+在仓库根目录打开第二个 PowerShell 窗口。本地开发直接从 Redis 读取验证码。执行成功后可看到用户 ID、昵称和头像。
 
 ```powershell
 $base = 'http://127.0.0.1:18089/user'
@@ -48,38 +107,75 @@ $result = Invoke-RestMethod "$base/login" -Method Post -ContentType application/
 Invoke-RestMethod "$base/me" -Headers @{authorization=$result.data}
 ```
 
-登录创建 30 分钟会话。携带有效令牌的请求会续期。手机号首次登录自动注册。未登录查询返回 401，错误或已使用的验证码返回 400。
+</details>
 
-## 云端 RocketMQ
+<details>
+<summary><strong>3. 创建一场活动，发布两次并查看库存</strong></summary>
 
-默认启动支持登录和活动准备，无需连接 RocketMQ。需要使用云端消息服务时，在 `.env` 增加 `ROCKETMQ_NAME_SERVER=主机:端口`。云端启动命令如下。
+继续使用上一步的窗口。示例会在本地开发库创建一件商品和一场活动。金额单位为分，库存单位为件。时间按北京时间填写。
 
 ```powershell
-java -jar target/seckill-system-0.0.1-SNAPSHOT.jar --spring.profiles.active=cloud
+$api = 'http://127.0.0.1:18089'
+$headers = @{authorization=$result.data}
+$json = 'application/json; charset=utf-8'
+$product = Invoke-RestMethod "$api/admin/products" -Method Post -Headers $headers -ContentType $json -Body '{"name":"耳机","originalPrice":29900}'
+$now = [DateTimeOffset]::UtcNow.ToOffset([TimeSpan]::FromHours(8))
+$body = @{
+    productId = $product.data
+    title = '耳机限时抢购'
+    seckillPrice = 9900
+    stock = 100
+    beginTime = $now.AddMinutes(10).ToString('yyyy-MM-dd HH:mm:ss')
+    endTime = $now.AddHours(2).ToString('yyyy-MM-dd HH:mm:ss')
+} | ConvertTo-Json
+$activity = Invoke-RestMethod "$api/admin/activities" -Method Post -Headers $headers -ContentType $json -Body $body
+$id = $activity.data
+1..2 | ForEach-Object {
+    Invoke-RestMethod "$api/admin/activities/$id/publish" -Method Post -Headers $headers
+}
+(Invoke-RestMethod "$api/activities/$id" -Headers $headers).data
 ```
 
-使用独立的开发生产者组。当前阶段没有交易消息、消费者和自动建 Topic 操作。应用启动成功不代表消息已投递。
+两次发布应返回同一活动 ID。详情中的 `status` 为 `1`，`initialStock` 和 `stock` 均为 `100`。重新执行整段脚本会创建新的商品和活动。
 
-## 业务边界
+</details>
 
-保留 Redis 登录、用户上下文、MyBatis-Plus、统一响应和 Redis ID 生成。商品和活动支持以下接口，订单目前只有表结构。订单唯一键限制一个用户每场活动一笔订单，包括已取消订单。后续确定取消后是否允许重抢，再决定是否调整约束。
+### HTTP 接口
 
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| POST | `/user/code` | 传入查询参数 `phone` 获取验证码 |
+| POST | `/user/login` | 提交 `phone` 和 `code`，返回登录令牌 |
+| GET | `/user/me` | 查询当前登录用户 |
+| POST | `/admin/products` | 创建商品，返回商品 ID |
+| POST | `/admin/activities` | 创建草稿，返回活动 ID |
+| POST | `/admin/activities/{id}/publish` | 发布指定活动并预热库存 |
+| GET | `/activities/{id}` | 查询已发布活动的商品、价格、时间和库存 |
 
-## 活动准备
+前两个接口允许匿名调用。其余接口需要在 `authorization` 请求头中携带登录令牌。当前开发环境中，所有登录用户均可调用管理接口。
 
-四个接口均沿用登录令牌，任何登录用户都能调用。金额使用整数分，时间使用北京时间。示例中的编号请替换成上一步返回的 data。
+<a id="tests"></a>
+## 🧪 测试验证
 
-| 请求 | 参数或结果 |
+确认 `docker compose ps` 中两个服务均为 `healthy` 后，在项目根目录运行 `mvn.cmd test`。测试连接本地 MySQL 和 Redis，请使用独立开发环境。
+
+| 测试 | 验证内容 |
 | --- | --- |
-| POST /admin/products | `{"name":"耳机","originalPrice":29900}` 返回商品编号 |
-| POST /admin/activities | `{"productId":1,"title":"上午场","seckillPrice":9900,"stock":10,"beginTime":"2099-01-01 10:00:00","endTime":"2099-01-01 11:00:00"}` 返回草稿编号 |
-| POST /admin/activities/1/publish | 无请求体，返回活动编号 |
-| GET /activities/1 | 返回商品、活动时间、发布状态及剩余库存。草稿返回 404 |
+| [LoginTest](src/test/java/com/seckill/LoginTest.java) | 匿名访问、验证码重用、会话续期、并发生成 ID |
+| [ActivityTest](src/test/java/com/seckill/ActivityTest.java) | 主键回填、商品关联、金额及库存校验、草稿可见性、同内容活动独立创建和重复发布 |
 
-每次提交创建请求都会生成新编号。重复发布同一编号不会重置库存。活动库存键 `seckill:stock:{1}` 按结束时间设置有效期。MySQL 发布状态与 Redis 写入没有跨库事务，抢购接入前还需决定异常恢复机制。状态 1 表示已发布，是否在抢购时间内另行判断。
+重复发布用例先预热 10 件库存，再将 Redis 中的余量改为 7 件。再次发布后，详情仍应返回 7 件。登录测试会创建或复用测试账号，活动测试结束后回滚 MySQL 事务，临时 Redis 键按有效期清理。
 
-## 验证与代码来源
+<a id="roadmap"></a>
+## 🧩 后续规划
 
-运行 `mvn.cmd test` 前请确认两个开发容器处于 healthy 状态。登录测试会复用测试账号。活动测试使用 MySQL 事务回滚，短期 Redis 测试键独立过期。测试覆盖主键回填、草稿可见性、重复发布保护、库存及金额校验。
+- **抢购与下单**。用 Lua 原子校验活动时间、限购和库存，通过 MySQL 条件扣减与唯一索引保护订单写入。
+- **异步交易**。通过 RocketMQ 投递下单事件，处理重复消费、失败重试和库存补偿。
+- **订单生命周期**。模拟支付和超时取消，验证两者并发发生时的订单状态和库存变化。
+- **性能验证**。对比同步与异步下单的吞吐量、P99 延迟和消息积压，核对订单数量及最终库存。
 
-本项目从黑马点评课程练习工程提取了登录、拦截器、统一响应和 Redis ID 生成等基础代码，保留原有署名。商品与活动模块围绕独立的限时抢购场景设计。建表脚本位于 [sql/001_init.sql](sql/001_init.sql)，接口测试见 [ActivityTest](src/test/java/com/seckill/ActivityTest.java) 和 [LoginTest](src/test/java/com/seckill/LoginTest.java)。
+当前仓库包含订单表和 RocketMQ 生产者配置，尚未提供下单、支付或取消接口。需要单独验证云端连接时，在本地 `.env` 配置 `ROCKETMQ_NAME_SERVER=主机:端口`，使用 `--spring.profiles.active=cloud` 启动应用。
+
+---
+
+登录、拦截器、统一响应和 Redis ID 生成部分沿用黑马点评课程练习工程的基础代码，保留原有署名。
