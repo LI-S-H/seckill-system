@@ -1,12 +1,13 @@
 <div align="center">
   <h1>高并发限时抢购与订单交易系统</h1>
-  <p><strong>同一件商品，多场限时抢购。每场活动独立定价、排期和分配库存。</strong></p>
+  <p><strong>Redis Lua 预扣库存 · RocketMQ 异步下单 · MySQL 事务与幂等校验</strong></p>
   <p>
     <img src="https://img.shields.io/badge/Java-21-ED8B00?logo=openjdk&logoColor=white" alt="Java 21" />
     <img src="https://img.shields.io/badge/Spring%20Boot-3.5-6DB33F?logo=springboot&logoColor=white" alt="Spring Boot 3.5" />
     <img src="https://img.shields.io/badge/MyBatis--Plus-3.5-2864BC" alt="MyBatis-Plus 3.5" />
     <img src="https://img.shields.io/badge/MySQL-8.4-4479A1?logo=mysql&logoColor=white" alt="MySQL 8.4" />
     <img src="https://img.shields.io/badge/Redis-7-DC382D?logo=redis&logoColor=white" alt="Redis 7" />
+    <img src="https://img.shields.io/badge/Apache-RocketMQ-D77310" alt="RocketMQ" />
   </p>
   <p>
     <a href="#overview">项目介绍</a> ·
@@ -21,7 +22,7 @@
 <a id="overview"></a>
 ## ✨ 项目介绍
 
-这是一个以电商限时促销为场景的 Java 后端项目。当前版本覆盖从用户登录、商品录入到活动发布和库存预热的完整准备流程。开发者可以通过 HTTP 接口创建多场活动，观察 MySQL 中的发布状态和 Redis 中的库存如何变化。
+用户登录后，提交活动 ID 即可抢购一件商品。系统在 Redis 中校验活动时间、限购和库存，预扣成功后返回订单号。RocketMQ 消费者异步创建订单，用户凭订单号查询结果。**收到 `PROCESSING` 表示抢购请求已受理，订单详情以 MySQL 落库结果为准。**
 
 例如，同一款耳机上午和晚上各参加一场秒杀。商品资料只录入一次，两场活动各自持有一个活动 ID。
 
@@ -42,20 +43,46 @@
 | 商品管理 | 录入商品名称和原价，MyBatis-Plus 回填数据库生成的商品 ID | [ProductMapper](src/main/java/com/seckill/mapper/ProductMapper.java) |
 | 活动管理 | 校验商品上架状态、活动价格和起止时间，保存草稿并分配场次库存 | [ActivityService](src/main/java/com/seckill/service/ActivityService.java) |
 | 库存预热 | 首次发布时初始化 Redis 库存，活动结束前从 Redis 读取剩余数量 | [ActivityMapper](src/main/java/com/seckill/mapper/ActivityMapper.java) |
+| 抢购受理 | 从登录会话获取用户 ID，活动期间重复请求返回原订单号 | [SeckillService](src/main/java/com/seckill/service/SeckillService.java) |
+| 消息投递 | 首次预扣成功后异步发送，收到 `SEND_OK` 后清理待投递记录 | [OrderProducer](src/main/java/com/seckill/mq/producer/OrderProducer.java) |
+| 订单消费 | 调用下单事务，遇到唯一键冲突时核对消息身份 | [OrderConsumer](src/main/java/com/seckill/mq/consumer/OrderConsumer.java) |
+| 订单查询 | 按订单号和登录用户查询本人订单 | [SeckillOrderService](src/main/java/com/seckill/service/SeckillOrderService.java) |
 
 <a id="architecture"></a>
 ## 🏗️ 系统架构
 
-应用采用 Spring Boot 单体架构。MySQL 保存商品和活动记录，Redis 保存验证码、登录会话和每场活动的可用库存。
-
 ```mermaid
-flowchart LR
-    Client["HTTP 客户端"] --> Auth["登录与会话校验"]
-    Auth --> Service["商品与活动服务"]
-    Auth --> Redis[("Redis")]
-    Service -->|商品、草稿、发布状态| DB[("MySQL")]
-    Service -->|初始化和查询库存| Redis
+flowchart TD
+    A["用户提交活动 ID"] --> B["校验登录会话，生成候选订单号"]
+    B --> C{"Redis Lua 预扣"}
+    C -->|未开抢、已结束或售罄| D["拒绝请求"]
+    C -->|重复请求| E["返回原订单号"]
+    C -->|首次成功| F["异步发送订单消息"]
+    F --> G["返回订单号和 PROCESSING"]
+    F --> MQ["RocketMQ"]
+    MQ --> H["消费者读取商品 ID 和秒杀价"]
+    H --> I["MySQL 事务内插入订单，再扣减库存"]
+    I --> J[("MySQL")]
+    K["用户查询本人订单"] --> J
 ```
+
+### 一件库存如何变成一笔订单
+
+以用户 `2001` 抢购上午场为例。假设系统生成的订单号为 `900001`，[抢购脚本](src/main/resources/lua/seckill.lua) 使用 Redis 时间判断是否处于 `[beginTime, endTime)`，先查购买记录，再判断余量。即使最后一件已经售出，原买家在活动期间重试也能拿回订单号。
+
+| Redis 键 | 类型 | 首次抢购成功后的变化 |
+| --- | --- | --- |
+| `seckill:activity:{1001}` | Hash | `stock` 从 100 减到 99 |
+| `seckill:buyers:{1001}` | Hash | 写入 `2001 → 900001`，与活动键同时过期 |
+| `seckill:pending:{1001}` | ZSet | 写入 `2001:900001`，分值为当前毫秒时间戳加 5000，独立保留 |
+
+三项写入在同一个 Lua 脚本内执行，其他请求无法穿插。脚本在写入前检查参数、键类型和过期时间，因为运行时错误不会撤销先前的写入。
+
+**投递确认**。生产者立即发送订单号、活动 ID 和用户 ID。5 秒是预留的首次补投延迟。Broker 确认成功后，生产者移除对应的 ZSet 成员。发送失败或结果不明时保留记录，避免已投递的订单又被释放库存。当前尚无自动补投任务。
+
+**订单落库**。[下单事务](src/main/java/com/seckill/service/OrderTransactionService.java) 按活动读取商品和价格，沿用预扣时的抢购资格。即使消费时活动已结束，订单仍可创建。事务先插入订单，再按 `stock > 0` 条件扣减 MySQL 库存。扣减失败时订单一起回滚。
+
+**重复消费**。订单号主键拦截同一订单的重投。联合唯一索引 `(user_id, activity_id, active_flag)` 限制同一用户在同场活动中最多有一笔有效订单。待支付和已支付订单的虚拟列为 1，取消后为 NULL。消费者仅在唯一键冲突后查询原订单，订单号、用户和活动全部一致才确认重复消费。其他冲突和数据库异常交给 RocketMQ 重试，最多重试 3 次。
 
 ### 一次发布如何避免重复写库存
 
@@ -68,7 +95,7 @@ flowchart LR
 <a id="start"></a>
 ## 🚀 快速开始
 
-准备 JDK 21、Maven 3.9 和 Docker Compose。在仓库根目录打开 PowerShell，默认服务地址为 `http://127.0.0.1:18089`。本地演示无需短信服务或 RocketMQ。
+准备 JDK 21、Maven 3.9 和 Docker Compose。在仓库根目录打开 PowerShell，默认服务地址为 `http://127.0.0.1:18089`。本地可从 Redis 获取验证码。验证订单落库还需要可用的 RocketMQ NameServer、Broker 和独立的测试 Topic。
 
 <details>
 <summary><strong>1. 生成本地配置并启动 MySQL、Redis 和后端</strong></summary>
@@ -85,10 +112,25 @@ if (!(Test-Path .env)) {
 }
 docker compose up -d --wait
 mvn.cmd package
+```
+
+打包后选择一种启动方式。**默认模式**可验证发布和预扣，只写入 Redis，不发送订单消息。切换到云端模式后，已有待投递记录也不会自动补发。联调请重新创建活动。
+
+```powershell
 java -jar target/seckill-system-0.0.1-SNAPSHOT.jar
 ```
 
-MySQL 只在首次初始化空数据卷时执行[建表脚本](sql/001_init.sql)。按 Ctrl+C 停止前台应用，运行 `docker compose stop` 暂停数据库和缓存并保留数据卷。
+**完整下单模式**需要启用 [cloud 配置](src/main/resources/application-cloud.yml) 和消费者开关。只启用 cloud 时，本进程只生产消息。请使用单独的测试 Topic 和消费组，确保 Broker 上已创建对应 Topic。
+
+```powershell
+$env:ROCKETMQ_NAME_SERVER = Read-Host 'NameServer 地址（主机:端口）'
+$env:SECKILL_ORDER_TOPIC = Read-Host '测试 Topic'
+$env:SECKILL_ORDER_CONSUMER_GROUP = Read-Host '测试消费组'
+$env:SECKILL_ORDER_CONSUMER_ENABLED = 'true'
+java -jar target/seckill-system-0.0.1-SNAPSHOT.jar --spring.profiles.active=cloud
+```
+
+MySQL 只在首次初始化空数据卷时执行[建表脚本](sql/001_init.sql)。新库已包含有效订单索引。旧库如仍使用两列唯一索引，升级前请先核对[迁移脚本](sql/002_active_order.sql)，新库无需重复执行。按 Ctrl+C 停止前台应用，运行 `docker compose stop` 暂停数据库和缓存并保留数据卷。
 
 </details>
 
@@ -125,7 +167,7 @@ $body = @{
     title = '耳机限时抢购'
     seckillPrice = 9900
     stock = 100
-    beginTime = $now.AddMinutes(10).ToString('yyyy-MM-dd HH:mm:ss')
+    beginTime = $now.AddMinutes(-1).ToString('yyyy-MM-dd HH:mm:ss')
     endTime = $now.AddHours(2).ToString('yyyy-MM-dd HH:mm:ss')
 } | ConvertTo-Json
 $activity = Invoke-RestMethod "$api/admin/activities" -Method Post -Headers $headers -ContentType $json -Body $body
@@ -136,7 +178,23 @@ $id = $activity.data
 (Invoke-RestMethod "$api/activities/$id" -Headers $headers).data
 ```
 
-两次发布应返回同一活动 ID。详情中的 `status` 为 `1`，`initialStock` 和 `stock` 均为 `100`。重新执行整段脚本会创建新的商品和活动。
+示例将开始时间设在一分钟前，发布后可立即抢购。两次发布应返回同一活动 ID。详情中的 `status` 为 `1`，`initialStock` 和 `stock` 均为 `100`。重新执行整段脚本会创建新的商品和活动。
+
+</details>
+
+<details>
+<summary><strong>4. 重复抢购并查询本人订单（需启用云端消费）</strong></summary>
+
+```powershell
+$url = "$api/activities/$id/seckill"
+$first = (Invoke-RestMethod $url -Method Post -Headers $headers).data
+$again = (Invoke-RestMethod $url -Method Post -Headers $headers).data
+$first
+$first.orderId -eq $again.orderId
+(Invoke-RestMethod "$api/orders/$($first.orderId)" -Headers $headers).data
+```
+
+两次受理应返回同一订单号，比较结果为 `True`。请按字符串保留订单号，避免长整数丢失精度。若立即查单返回 `404`，可稍后重试最后一行。持续查不到时检查生产者回调、待投递记录和消费者日志。
 
 </details>
 
@@ -151,7 +209,8 @@ $id = $activity.data
 | POST | `/admin/activities` | 创建草稿，返回活动 ID |
 | POST | `/admin/activities/{id}/publish` | 发布指定活动并预热库存 |
 | GET | `/activities/{id}` | 查询已发布活动的商品、价格、时间和库存 |
-| POST | `/activities/{id}/seckill` | 登录后预扣库存，返回订单号与 PROCESSING。尚未接入异步落库，仅用于隔离测试 |
+| POST | `/activities/{id}/seckill` | 预扣一件，返回订单号和 `PROCESSING` |
+| GET | `/orders/{orderId}` | 查询本人订单，尚未落库或属于其他用户时返回 `404` |
 
 前两个接口允许匿名调用。其余接口需要在 `authorization` 请求头中携带登录令牌。当前开发环境中，所有登录用户均可调用管理接口。
 
@@ -164,18 +223,19 @@ $id = $activity.data
 | --- | --- |
 | [LoginTest](src/test/java/com/seckill/LoginTest.java) | 匿名访问、验证码重用、会话续期、并发生成 ID |
 | [ActivityTest](src/test/java/com/seckill/ActivityTest.java) | 主键回填、商品关联、金额及库存校验、草稿可见性、同内容活动独立创建和重复发布 |
+| [ReservationConcurrencyTest](src/test/java/com/seckill/ReservationConcurrencyTest.java) | 1000 个用户争抢 100 件，同一用户并发提交 100 次 |
+| [OrderConsumerDatabaseTest](src/test/java/com/seckill/mq/consumer/OrderConsumerDatabaseTest.java) | 验证重复消费时的订单数量与库存变化 |
 
-重复发布用例先预热 10 件库存，再将 Redis 中的余量改为 7 件。再次发布后，详情仍应返回 7 件。登录测试会创建或复用测试账号，发布和并发测试仅在一次性 MySQL 库 `seckill_order_test` 和隔离 Redis 下启用，需设置 `SECKILL_ORDER_TEST=true`。并发用例覆盖多用户抢购和同一用户重复提交。
+完整测试需使用一次性 MySQL 库 `seckill_order_test` 和隔离 Redis。先配置 `SPRING_DATASOURCE_URL`、数据库凭据和隔离 Redis 连接，再设置 `SECKILL_ORDER_TEST=true`。默认运行会跳过受该开关保护的用例。
+
+**已验证结果**。隔离环境下 43 项测试通过。另一次云端联调中，首次抢购和再次提交返回同一订单号。通过 RocketMQ 再投递一次相同消息后，MySQL 仍只有 1 笔订单，Redis 和 MySQL 库存均从 10 减至 9，待投递记录数为 0。这组数据验证了重复消费时的正确性，吞吐量和 P99 延迟尚待压测。
 
 <a id="roadmap"></a>
 ## 🧩 后续规划
 
-- **抢购与下单**。用 Lua 原子校验活动时间、限购和库存，通过 MySQL 条件扣减与唯一索引保护订单写入。
-- **异步交易**。通过 RocketMQ 投递下单事件，处理重复消费、失败重试和库存补偿。
-- **订单生命周期**。模拟支付和超时取消，验证两者并发发生时的订单状态和库存变化。
-- **性能验证**。对比同步与异步下单的吞吐量、P99 延迟和消息积压，核对订单数量及最终库存。
-
-当前仓库包含订单表和 RocketMQ 生产者配置，尚未提供下单、支付或取消接口。需要单独验证云端连接时，在本地 `.env` 配置 `ROCKETMQ_NAME_SERVER=主机:端口`，使用 `--spring.profiles.active=cloud` 启动应用。
+- **待投递消息恢复**。按到期时间分批领取记录，限制补投频率，将超过重试窗口的记录转入对账流程。
+- **订单生命周期**。模拟支付和超时取消，验证两者并发时的订单状态、库存恢复和重新购买。
+- **性能验证**。记录抢购吞吐量、P99 延迟、消息积压和订单可查询时间，核对最终库存。
 
 ---
 
