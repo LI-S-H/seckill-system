@@ -19,6 +19,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.IntFunction;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 工作线程通过 Spring 代理独立提交事务，仅在一次性测试库中运行。
@@ -32,6 +33,21 @@ class OrderTransactionTest {
     @Autowired JdbcTemplate jdbc;
 
     private enum Outcome { CREATED, DUPLICATE, SOLD_OUT }
+
+    @Test
+    void cancelledOrdersKeepHistoryAndReleaseOnlyThePurchaseLimit() throws Exception {
+        runCase(106, 3, 1, i -> new SeckillOrderMessage(6001, 106, 16), 1, 0);
+        // 仅验证资格约束，暂不模拟取消时的库存返还。
+        for (long id = 6001; id <= 6002; id++) {
+            assertThat(jdbc.update("UPDATE tb_seckill_order SET status=4 WHERE id=?", id)).isOne();
+            service.createOrder(new SeckillOrderMessage(id + 1, 106, 16));
+        }
+        assertThat(jdbc.update("UPDATE tb_seckill_order SET status=2 WHERE id=6003")).isOne();
+        assertThatThrownBy(() -> service.createOrder(new SeckillOrderMessage(6004, 106, 16)))
+                .isInstanceOf(DuplicateKeyException.class);
+        assertThat(jdbc.queryForList("SELECT status FROM tb_seckill_order WHERE activity_id=106 ORDER BY id",
+                Integer.class)).containsExactly(4, 4, 2);
+    }
 
     @Test
     void zeroStockRollsBackInsertedOrder() throws Exception {

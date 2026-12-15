@@ -51,7 +51,8 @@ CREATE TABLE tb_seckill_order (
     cancel_time DATETIME NULL,
     create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    UNIQUE KEY uk_user_activity (user_id, activity_id),
+    active_flag TINYINT GENERATED ALWAYS AS (CASE WHEN status IN (1, 2) THEN 1 ELSE NULL END) VIRTUAL,
+    UNIQUE KEY uk_user_activity (user_id, activity_id, active_flag),
     KEY idx_status_expire_time (status, expire_time),
     CHECK (status IN (1,2,4))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
