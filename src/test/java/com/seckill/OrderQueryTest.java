@@ -2,6 +2,7 @@ package com.seckill;
 
 import com.seckill.dto.SeckillOrderMessage;
 import com.seckill.mapper.ActivityMapper;
+import com.seckill.mapper.SeckillOrderMapper;
 import com.seckill.utils.RedisIdWorker;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -29,6 +30,19 @@ class OrderQueryTest {
     @Autowired StringRedisTemplate redis;
     @Autowired RedisIdWorker ids;
     @Autowired ActivityMapper activities;
+    @Autowired SeckillOrderMapper orders;
+
+    @Test
+    void conflictLookupIncludesCancelledOrdersAndPreservesIdOrder() {
+        long id = ids.nextId("test");
+        // JDBC 写入不会刷新同一事务中的 MyBatis 一级缓存，缺失场景使用独立订单号。
+        assertThat(orders.findIdentity(ids.nextId("test"))).isEmpty();
+        jdbc.update("""
+                INSERT INTO tb_seckill_order(id, user_id, activity_id, product_id, amount, status, expire_time)
+                VALUES (?, 80101, 7001, 123, 9900, 4, NOW())
+                """, id);
+        assertThat(orders.findIdentity(id)).contains(new SeckillOrderMessage(id, 7001, 80101));
+    }
     @Autowired ObjectMapper json;
 
     private String session(long userId) {

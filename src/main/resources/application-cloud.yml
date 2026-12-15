@@ -4,4 +4,6 @@ rocketmq:
     group: seckill-order-producer-develop
 seckill:
   mq:
+    consumer-enabled: ${SECKILL_ORDER_CONSUMER_ENABLED:false}
+    consumer-group: ${SECKILL_ORDER_CONSUMER_GROUP:seckill-order-consumer-develop}
     order-topic: ${SECKILL_ORDER_TOPIC:seckill-order-create-develop}
