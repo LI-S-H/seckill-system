@@ -29,9 +29,14 @@ public record SeckillProperties(@NotNull Duration retention,
         return "seckill:preparing:{" + activityId + "}";
     }
 
+    /** 生产者确认投递时使用与预扣脚本相同的待投递键。 */
+    public static String pendingKey(long activityId) {
+        return "seckill:pending:{" + activityId + "}";
+    }
+
     /** 按 Lua 的 KEYS 参数顺序返回活动、购买记录和待投递队列键。 */
     public static List<String> keys(long activityId) {
         String tag = "{" + activityId + "}";
-        return List.of(activityKey(activityId), "seckill:buyers:" + tag, "seckill:pending:" + tag);
+        return List.of(activityKey(activityId), "seckill:buyers:" + tag, pendingKey(activityId));
     }
 }

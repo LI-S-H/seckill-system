@@ -1,0 +1,46 @@
+package com.seckill.mq.producer;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.seckill.dto.SeckillOrderMessage;
+import com.seckill.service.PendingOrderService;
+import org.apache.rocketmq.spring.support.RocketMQHeaders;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.data.redis.core.StringRedisTemplate;
+
+import java.time.Duration;
+import java.util.concurrent.ThreadLocalRandom;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+@SpringBootTest
+class OrderProducerTest {
+    @Autowired PendingOrderService pending;
+    @Autowired StringRedisTemplate redis;
+    @Autowired ObjectMapper json;
+
+    @Test
+    void preservesLargeOrderIdAndBusinessKey() throws Exception {
+        var order = new SeckillOrderMessage(9007199254740993L, 1001, 2001);
+        var message = OrderProducer.buildMessage(order);
+        assertThat(message.getHeaders().get(RocketMQHeaders.KEYS)).isEqualTo("9007199254740993");
+        byte[] payload = json.writeValueAsBytes(message.getPayload());
+        assertThat(json.readTree(payload).get("orderId").isTextual()).isTrue();
+        assertThat(json.readValue(payload, SeckillOrderMessage.class)).isEqualTo(order);
+    }
+
+    @Test
+    void lateAcknowledgementOnlyRemovesOriginalMember() {
+        long id = ThreadLocalRandom.current().nextLong(1L << 40, 1L << 50);
+        String key = "seckill:pending:{" + id + "}";
+        assertThat(redis.hasKey(key)).isFalse();
+        redis.opsForZSet().add(key, "2001:900001", 1);
+        redis.expire(key, Duration.ofMinutes(1));
+        redis.opsForZSet().add(key, "2001:900002", 2);
+        var order = new SeckillOrderMessage(900001, id, 2001);
+        pending.remove(order);
+        pending.remove(order);
+        assertThat(redis.opsForZSet().range(key, 0, -1)).containsExactly("2001:900002");
+    }
+}
