@@ -46,6 +46,7 @@
 | 抢购受理 | 从登录会话获取用户 ID，活动期间重复请求返回原订单号 | [SeckillService](src/main/java/com/seckill/service/SeckillService.java) |
 | 消息投递 | 首次预扣成功后异步发送，收到 `SEND_OK` 后清理待投递记录 | [OrderProducer](src/main/java/com/seckill/mq/producer/OrderProducer.java) |
 | 订单消费 | 调用下单事务，遇到唯一键冲突时核对消息身份 | [OrderConsumer](src/main/java/com/seckill/mq/consumer/OrderConsumer.java) |
+| 消息补投 | 按活动领取到期订单，超过补投窗口后转入异常集合 | [PendingRetryJob](src/main/java/com/seckill/service/PendingRetryJob.java) |
 | 订单查询 | 按订单号和登录用户查询本人订单 | [SeckillOrderService](src/main/java/com/seckill/service/SeckillOrderService.java) |
 
 <a id="architecture"></a>
@@ -60,6 +61,12 @@ flowchart TD
     C -->|首次成功| F["异步发送订单消息"]
     F --> G["返回订单号和 PROCESSING"]
     F --> MQ["RocketMQ"]
+    F -->|发送异常或确认不明| P["保留 pending 记录"]
+    P -->|启用补投且到期| R{"已达到补投窗口？"}
+    R -->|否，复用原订单号| S["重新发送订单消息"]
+    S --> MQ
+    S -->|未确认| P
+    R -->|是| X["转入 failed 等待对账"]
     MQ --> H["消费者读取商品 ID 和秒杀价"]
     H --> I["MySQL 事务内插入订单，再扣减库存"]
     I --> J[("MySQL")]
@@ -78,11 +85,23 @@ flowchart TD
 
 三项写入在同一个 Lua 脚本内执行，其他请求无法穿插。脚本在写入前检查参数、键类型和过期时间，因为运行时错误不会撤销先前的写入。
 
-**投递确认**。生产者立即发送订单号、活动 ID 和用户 ID。5 秒是预留的首次补投延迟。Broker 确认成功后，生产者移除对应的 ZSet 成员。发送失败或结果不明时保留记录，避免已投递的订单又被释放库存。当前尚无自动补投任务。
+**投递确认**。生产者立即发送订单号、活动 ID 和用户 ID。收到 `SEND_OK` 后移除对应的待投递记录。发送失败或结果不明时保留记录，首次补投最早在预扣 5 秒后进行。
 
 **订单落库**。[下单事务](src/main/java/com/seckill/service/OrderTransactionService.java) 按活动读取商品和价格，沿用预扣时的抢购资格。即使消费时活动已结束，订单仍可创建。事务先插入订单，再按 `stock > 0` 条件扣减 MySQL 库存。扣减失败时订单一起回滚。
 
 **重复消费**。订单号主键拦截同一订单的重投。联合唯一索引 `(user_id, activity_id, active_flag)` 限制同一用户在同场活动中最多有一笔有效订单。待支付和已支付订单的虚拟列为 1，取消后为 NULL。消费者仅在唯一键冲突后查询原订单，订单号、用户和活动全部一致才确认重复消费。其他冲突和数据库异常交给 RocketMQ 重试，最多重试 3 次。
+
+### 发送失败后如何恢复
+
+发布活动时，[发布脚本](src/main/resources/lua/publish.lua) 将活动 ID 登记到 `seckill:activities`，分值为结束时间。开启补投后，每轮结束 1 秒后开始下一轮。
+
+1. 定时任务用 `ZSCAN` 遍历活动，`COUNT 100` 是扫描提示。[领取脚本](src/main/resources/lua/claim.lua) 每次最多取同场活动中 500 条到期记录，一次 `ZADD` 将下次领取时间延后 5 秒。活动已结束且待投递集合为空时才移除活动登记。
+2. Java 按订单号中的生成时间估算订单年龄。窗口内复用原订单号发送，重复消费由订单唯一约束兜底。时间精度、扫描间隔和积压都会影响实际处理时刻。
+3. 订单年龄达到 30 秒后，[转移脚本](src/main/resources/lua/move_failed.lua) 核对本轮领取后的分值。若成功回调已清除记录，或其他任务已重新领取，则跳过。匹配时先写入 `seckill:failed:{1001}`，再移除原成员。异常集合按本批领取时间排序。
+
+**异常集合中的订单需要对账。** Broker 可能已收到消息。先用订单号核对 MySQL 订单、消费记录和 Redis 购买标记。系统保留预扣库存和购买标记，当前不会自动释放库存或重放异常集合。
+
+生产者收到 `SEND_OK` 后就会清除待投递记录。此后如果消费者持续失败，订单可能进入 RocketMQ 死信队列，Redis 的 `failed` 集合不会自动收录这类消息。排查缺单时应分别检查这两个来源。
 
 ### 一次发布如何避免重复写库存
 
@@ -114,19 +133,20 @@ docker compose up -d --wait
 mvn.cmd package
 ```
 
-打包后选择一种启动方式。**默认模式**可验证发布和预扣，只写入 Redis，不发送订单消息。切换到云端模式后，已有待投递记录也不会自动补发。联调请重新创建活动。
+打包后选择一种启动方式。**默认模式**可验证发布和预扣，只写入 Redis，不发送订单消息。补投默认关闭。切换到云端并开启补投前，请使用独立的 Redis 和测试库，避免把本地预扣的订单发到云端。
 
 ```powershell
 java -jar target/seckill-system-0.0.1-SNAPSHOT.jar
 ```
 
-**完整下单模式**需要启用 [cloud 配置](src/main/resources/application-cloud.yml) 和消费者开关。只启用 cloud 时，本进程只生产消息。请使用单独的测试 Topic 和消费组，确保 Broker 上已创建对应 Topic。
+**完整下单模式**需要启用 [cloud 配置](src/main/resources/application-cloud.yml) 和消费者开关。只启用 cloud 时，本进程只生产消息。请使用单独的测试 Topic 和消费组，确保 Broker 上已创建对应 Topic。以下示例同时开启补投。旧版本发布的活动需要先核对全局活动登记和待投递记录，任务只扫描已登记的活动。
 
 ```powershell
 $env:ROCKETMQ_NAME_SERVER = Read-Host 'NameServer 地址（主机:端口）'
 $env:SECKILL_ORDER_TOPIC = Read-Host '测试 Topic'
 $env:SECKILL_ORDER_CONSUMER_GROUP = Read-Host '测试消费组'
 $env:SECKILL_ORDER_CONSUMER_ENABLED = 'true'
+$env:SECKILL_RETRY_ENABLED = 'true'
 java -jar target/seckill-system-0.0.1-SNAPSHOT.jar --spring.profiles.active=cloud
 ```
 
@@ -178,7 +198,7 @@ $id = $activity.data
 (Invoke-RestMethod "$api/activities/$id" -Headers $headers).data
 ```
 
-示例将开始时间设在一分钟前，发布后可立即抢购。两次发布应返回同一活动 ID。详情中的 `status` 为 `1`，`initialStock` 和 `stock` 均为 `100`。重新执行整段脚本会创建新的商品和活动。
+示例将开始时间设在一分钟前，发布后可立即抢购。两次发布应返回同一活动 ID。详情中的 `status` 为 `1`（已发布），`phase` 为 `RUNNING`，`initialStock` 和 `stock` 均为 `100`。重新执行整段脚本会创建新的商品和活动。
 
 </details>
 
@@ -197,6 +217,10 @@ $first.orderId -eq $again.orderId
 两次受理应返回同一订单号，比较结果为 `True`。请按字符串保留订单号，避免长整数丢失精度。若立即查单返回 `404`，可稍后重试最后一行。持续查不到时检查生产者回调、待投递记录和消费者日志。
 
 </details>
+
+### 活动详情中的时间与状态
+
+已发布活动的 `phase` 根据查询时间计算。开始前为 `NOT_STARTED`，从开始时刻到结束前为 `RUNNING`，到达结束时刻后为 `ENDED`。自然结束时 `status` 仍为 `1`。若消息仍有积压，结束后展示的 MySQL 余量可能暂时高于 Redis 余量。
 
 ### HTTP 接口
 
@@ -217,23 +241,37 @@ $first.orderId -eq $again.orderId
 <a id="tests"></a>
 ## 🧪 测试验证
 
-确认 `docker compose ps` 中两个服务均为 `healthy` 后，在项目根目录运行 `mvn.cmd test`。测试连接本地 MySQL 和 Redis，请使用独立开发环境。
+运行 `mvn.cmd test` 前先准备独立的 MySQL 和 Redis。数据库测试使用固定主键，每次全量运行请初始化新的空测试库。
 
 | 测试 | 验证内容 |
 | --- | --- |
 | [LoginTest](src/test/java/com/seckill/LoginTest.java) | 匿名访问、验证码重用、会话续期、并发生成 ID |
 | [ActivityTest](src/test/java/com/seckill/ActivityTest.java) | 主键回填、商品关联、金额及库存校验、草稿可见性、同内容活动独立创建和重复发布 |
 | [ReservationConcurrencyTest](src/test/java/com/seckill/ReservationConcurrencyTest.java) | 1000 个用户争抢 100 件，同一用户并发提交 100 次 |
+| [PendingRetryTest](src/test/java/com/seckill/PendingRetryTest.java) | Redis 批量领取、顺延、迟到转移与异常键 |
+| [PendingRetryJobTest](src/test/java/com/seckill/PendingRetryJobTest.java) | 补投截止时刻、并发确认后跳过转移和单条异常隔离 |
 | [OrderConsumerDatabaseTest](src/test/java/com/seckill/mq/consumer/OrderConsumerDatabaseTest.java) | 验证重复消费时的订单数量与库存变化 |
 
 完整测试需使用一次性 MySQL 库 `seckill_order_test` 和隔离 Redis。先配置 `SPRING_DATASOURCE_URL`、数据库凭据和隔离 Redis 连接，再设置 `SECKILL_ORDER_TEST=true`。默认运行会跳过受该开关保护的用例。
 
-**已验证结果**。隔离环境下 43 项测试通过。另一次云端联调中，首次抢购和再次提交返回同一订单号。通过 RocketMQ 再投递一次相同消息后，MySQL 仍只有 1 笔订单，Redis 和 MySQL 库存均从 10 减至 9，待投递记录数为 0。这组数据验证了重复消费时的正确性，吞吐量和 P99 延迟尚待压测。
+本次隔离环境全量测试共 52 项，全部通过。云端故障恢复联调单独执行。
+
+### 云端故障恢复联调
+
+在隔离的测试库和 Redis 上启动应用。测试进程把生产者切换到不可达的 NameServer，以模拟连接故障。恢复时切回云端生产者，消费者始终连接专用测试 Topic。以下是一次联调的观测值。
+
+| 场景 | 观测结果 |
+| --- | --- |
+| 首次发送和第一次补投均失败，随后恢复 | 从抢购请求到消费成功约 11 秒，订单可查询，待投递记录清零 |
+| 模拟确认清理丢失，重新放回同一条待投递记录 | 云端共消费两次，MySQL 仅 1 单，MySQL 与 Redis 库存均从 10 降至 9 |
+| 生产者持续断连 | 约 31 秒后转入异常集合，待投递 0 条，异常 1 条，MySQL 0 单、库存 10，Redis 余量 9，购买标记保留 |
+
+本次验证覆盖生产者连接故障。Broker 宕机、消费死信处理和高并发吞吐量仍需单独验证。
 
 <a id="roadmap"></a>
 ## 🧩 后续规划
 
-- **待投递消息恢复**。按到期时间分批领取记录，限制补投频率，将超过重试窗口的记录转入对账流程。
+- **异常订单对账**。结合订单、消费结果和预扣记录判断是否需要补发或返还库存。
 - **订单生命周期**。模拟支付和超时取消，验证两者并发时的订单状态、库存恢复和重新购买。
 - **性能验证**。记录抢购吞吐量、P99 延迟、消息积压和订单可查询时间，核对最终库存。
 
