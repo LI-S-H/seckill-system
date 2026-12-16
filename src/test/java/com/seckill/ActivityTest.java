@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.transaction.annotation.Propagation;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import com.seckill.dto.ActivityDetail;
 import static org.assertj.core.api.Assertions.assertThat;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -77,6 +79,10 @@ class ActivityTest {
         String path = "/admin/activities/" + first + "/publish";
         String key = "seckill:activity:{" + first + "}";
         mvc.perform(post(path).header("authorization", token)).andExpect(status().isOk());
+        String index = "seckill:activities";
+        double end = Instant.parse("2099-01-01T03:00:00Z").toEpochMilli();
+        assertThat(redis.opsForZSet().score(index, Long.toString(first))).isEqualTo(end);
+        assertThat(redis.opsForZSet().score(index, Long.toString(second))).isNull();
         var hash = redis.<String, String>opsForHash();
         assertThat(hash.entries(key)).hasSize(3)
                 .containsEntry("stock", "10")
@@ -87,8 +93,11 @@ class ActivityTest {
         assertThat(redis.hasKey("seckill:buyers:{" + first + "}")).isFalse();
         assertThat(redis.hasKey("seckill:pending:{" + first + "}")).isFalse();
         hash.increment(key, "stock", -3);
+        redis.opsForZSet().remove(index, Long.toString(first));
         mvc.perform(post(path).header("authorization", token)).andExpect(status().isOk());
+        assertThat(redis.opsForZSet().score(index, Long.toString(first))).isEqualTo(end);
         mvc.perform(get("/activities/" + first).header("authorization", token))
+                .andExpect(jsonPath("$.data.phase").value("NOT_STARTED"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.stock").value(7))
                 .andExpect(jsonPath("$.data.status").value(1));
         mvc.perform(get("/activities/" + second).header("authorization", token))
@@ -130,6 +139,18 @@ class ActivityTest {
         mvc.perform(post("/admin/activities/" + id + "/publish").header("authorization", token))
                 .andExpect(status().isOk());
         assertThat(redis.hasKey("seckill:activity:{" + id + "}")).isFalse();
+        assertThat(redis.opsForZSet().score("seckill:activities", Long.toString(id))).isNull();
+    }
+
+    @Test
+    void phaseIncludesStartAndExcludesEnd() {
+        LocalDateTime begin = LocalDateTime.of(2026, 1, 1, 10, 0);
+        ActivityDetail activity = new ActivityDetail();
+        activity.setBeginTime(begin);
+        activity.setEndTime(begin.plusHours(1));
+        assertThat(activity.phaseAt(begin.minusNanos(1))).isEqualTo(ActivityDetail.Phase.NOT_STARTED);
+        assertThat(activity.phaseAt(begin)).isEqualTo(ActivityDetail.Phase.RUNNING);
+        assertThat(activity.phaseAt(begin.plusHours(1))).isEqualTo(ActivityDetail.Phase.ENDED);
     }
 
     @Test

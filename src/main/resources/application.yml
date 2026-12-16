@@ -23,6 +23,12 @@ seckill:
   reservation:
     retention: 24h
     retry-delay: 5s
+    retry-window: 30s
+    scan-count: 100
+    batch-size: 500
+    # 仅在 cloud 环境显式开启自动补投。
+    retry-enabled: ${SECKILL_RETRY_ENABLED:false}
+    scan-interval-ms: 1000
   login:
     code-ttl: 60s
     token-ttl: 30m

@@ -111,9 +111,11 @@ public class ActivityService {
         long begin = activity.getBeginTime().atZone(ZONE).toInstant().toEpochMilli();
         long end = activity.getEndTime().atZone(ZONE).toInstant().toEpochMilli();
         long expires = Math.addExact(end, properties.retention().toMillis());
-        List<String> keys = List.of(SeckillProperties.activityKey(id), SeckillProperties.preparingKey(id));
+        List<String> keys = List.of(SeckillProperties.activityKey(id), SeckillProperties.preparingKey(id),
+                SeckillProperties.ACTIVITIES);
         Long ready = redis.execute(PUBLISH, keys, phase, Long.toString(begin), Long.toString(end),
-                activity.getStock().toString(), Long.toString(expires), activity.getInitialStock().toString());
+                activity.getStock().toString(), Long.toString(expires), activity.getInitialStock().toString(),
+                Long.toString(id));
         if (!Long.valueOf(1).equals(ready)) {
             throw new ResponseStatusException(SERVICE_UNAVAILABLE, "活动缓存未就绪，请核对库存");
         }
@@ -125,7 +127,8 @@ public class ActivityService {
         if (activity.getStatus() != PUBLISHED) {
             throw new ResponseStatusException(NOT_FOUND, "活动未发布");
         }
-        if (activity.getEndTime().isAfter(LocalDateTime.now(ZONE))) {
+        activity.setPhase(activity.phaseAt(LocalDateTime.now(ZONE)));
+        if (activity.getPhase() != ActivityDetail.Phase.ENDED) {
             activity.setStock(stock(id));
         }
         return activity;
