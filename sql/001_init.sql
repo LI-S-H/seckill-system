@@ -45,7 +45,7 @@ CREATE TABLE tb_seckill_order (
     activity_id BIGINT NOT NULL,
     product_id BIGINT NOT NULL,
     amount INT UNSIGNED NOT NULL,
-    status TINYINT NOT NULL DEFAULT 1 COMMENT '1 待支付，2 已支付，4 已取消',
+    status TINYINT NOT NULL DEFAULT 1 COMMENT '1 待支付，2 已支付，4 已取消，5 创建失败',
     expire_time DATETIME NOT NULL,
     pay_time DATETIME NULL,
     cancel_time DATETIME NULL,
@@ -54,5 +54,5 @@ CREATE TABLE tb_seckill_order (
     active_flag TINYINT GENERATED ALWAYS AS (CASE WHEN status IN (1, 2) THEN 1 ELSE NULL END) VIRTUAL,
     UNIQUE KEY uk_user_activity (user_id, activity_id, active_flag),
     KEY idx_status_expire_time (status, expire_time),
-    CHECK (status IN (1,2,4))
+    CONSTRAINT chk_seckill_order_status CHECK (status IN (1,2,4,5))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

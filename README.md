@@ -47,6 +47,7 @@
 | 消息投递 | 首次预扣成功后异步发送，收到 `SEND_OK` 后清理待投递记录 | [OrderProducer](src/main/java/com/seckill/mq/producer/OrderProducer.java) |
 | 订单消费 | 调用下单事务，遇到唯一键冲突时核对消息身份 | [OrderConsumer](src/main/java/com/seckill/mq/consumer/OrderConsumer.java) |
 | 消息补投 | 按活动领取到期订单，超过补投窗口后转入异常集合 | [PendingRetryJob](src/main/java/com/seckill/service/PendingRetryJob.java) |
+| 异常对账 | 批量核对订单，补建失败记录并按原订单号返还预扣库存 | [ReconciliationJob](src/main/java/com/seckill/service/ReconciliationJob.java) |
 | 订单查询 | 按订单号和登录用户查询本人订单 | [SeckillOrderService](src/main/java/com/seckill/service/SeckillOrderService.java) |
 
 <a id="architecture"></a>
@@ -67,6 +68,12 @@ flowchart TD
     S --> MQ
     S -->|未确认| P
     R -->|是| X["转入 failed 等待对账"]
+    X -->|开启对账| Y{"核对 MySQL 订单"}
+    Y -->|未落库| Z["按原订单号插入 FAILED，冲突后复查"]
+    Z --> Y
+    Y -->|身份一致且创建失败| V["Lua 核对购买标记后返还库存"]
+    Y -->|身份一致且待支付、已支付或已取消| W["仅清理对应异常记录"]
+    Y -->|身份冲突或状态未知| U["保留记录并告警"]
     MQ --> H["消费者读取商品 ID 和秒杀价"]
     H --> I["MySQL 事务内插入订单，再扣减库存"]
     I --> J[("MySQL")]
@@ -99,9 +106,24 @@ flowchart TD
 2. Java 按订单号中的生成时间估算订单年龄。窗口内复用原订单号发送，重复消费由订单唯一约束兜底。时间精度、扫描间隔和积压都会影响实际处理时刻。
 3. 订单年龄达到 30 秒后，[转移脚本](src/main/resources/lua/move_failed.lua) 核对本轮领取后的分值。若成功回调已清除记录，或其他任务已重新领取，则跳过。匹配时先写入 `seckill:failed:{1001}`，再移除原成员。异常集合按本批领取时间排序。
 
-**异常集合中的订单需要对账。** Broker 可能已收到消息。先用订单号核对 MySQL 订单、消费记录和 Redis 购买标记。系统保留预扣库存和购买标记，当前不会自动释放库存或重放异常集合。
+**异常集合中的订单需要对账。** Broker 可能已收到消息。转入集合时先保留预扣库存和购买标记。开启对账后，任务根据 MySQL 订单状态决定是否返还库存。
 
 生产者收到 `SEND_OK` 后就会清除待投递记录。此后如果消费者持续失败，订单可能进入 RocketMQ 死信队列，Redis 的 `failed` 集合不会自动收录这类消息。排查缺单时应分别检查这两个来源。
+
+### 异常订单对账
+
+[对账任务](src/main/java/com/seckill/service/ReconciliationJob.java) 默认关闭，由 `SECKILL_RECONCILIATION_ENABLED` 单独控制。启用后每轮间隔 60 秒，使用 Redisson 非阻塞锁，每次仅持锁实例执行。任务扫描 `seckill:failed:*`，跨活动每批最多 500 条，按订单号去重查询 MySQL，尾批同样处理。活动从发布索引移除后，遗留的异常记录仍可被发现。
+
+[单笔核对](src/main/java/com/seckill/service/FailedOrderHandler.java) 会比对订单号、用户 ID 和活动 ID。每批只为缺少订单的活动补查一次活动信息，同场活动复用查询结果。
+
+| MySQL 查询结果 | 处理方式 |
+| --- | --- |
+| 订单不存在 | 按原订单号插入创建失败订单，不扣 MySQL 库存。遇到主键冲突则复查，按实际提交的订单处理 |
+| 待支付、已支付、已取消 | 只清理本轮扫描到的异常记录 |
+| 创建失败（状态 5） | 进入 Redis 库存补偿。原主键拦截迟到消息，失败订单不占用一人一单名额 |
+| 身份冲突、未知状态或补建信息缺失 | 保留异常记录并记录错误 |
+
+[补偿脚本](src/main/resources/lua/compensate.lua) 先核对异常成员的分值，再确认购买标记仍指向原订单号。通过后删除标记、返还一件库存并移除异常成员。若 MySQL 已提交失败订单但脚本尚未执行，下次扫描可继续补偿。分值变更时跳过本次处理，购买标记缺失或指向新订单时保留记录供核对。
 
 ### 一次发布如何避免重复写库存
 
@@ -150,7 +172,7 @@ $env:SECKILL_RETRY_ENABLED = 'true'
 java -jar target/seckill-system-0.0.1-SNAPSHOT.jar --spring.profiles.active=cloud
 ```
 
-MySQL 只在首次初始化空数据卷时执行[建表脚本](sql/001_init.sql)。新库已包含有效订单索引。旧库如仍使用两列唯一索引，升级前请先核对[迁移脚本](sql/002_active_order.sql)，新库无需重复执行。按 Ctrl+C 停止前台应用，运行 `docker compose stop` 暂停数据库和缓存并保留数据卷。
+MySQL 只在首次初始化空数据卷时执行[建表脚本](sql/001_init.sql)。新库已包含有效订单索引和状态 5。旧库先用 `SHOW CREATE TABLE tb_seckill_order` 核对表结构。仍使用两列唯一索引时先执行 [002](sql/002_active_order.sql)，已有 `active_flag` 但状态仅支持 1、2、4 时执行 [003](sql/003_failed_order.sql)。新库不重复运行迁移。按 Ctrl+C 停止前台应用，运行 `docker compose stop` 暂停数据库和缓存并保留数据卷。
 
 </details>
 
@@ -251,10 +273,13 @@ $first.orderId -eq $again.orderId
 | [PendingRetryTest](src/test/java/com/seckill/PendingRetryTest.java) | Redis 批量领取、顺延、迟到转移与异常键 |
 | [PendingRetryJobTest](src/test/java/com/seckill/PendingRetryJobTest.java) | 补投截止时刻、并发确认后跳过转移和单条异常隔离 |
 | [OrderConsumerDatabaseTest](src/test/java/com/seckill/mq/consumer/OrderConsumerDatabaseTest.java) | 验证重复消费时的订单数量与库存变化 |
+| [FailedOrderHandlerTest](src/test/java/com/seckill/FailedOrderHandlerTest.java) | 插入冲突复查、身份和订单状态校验 |
+| [ReconciliationTest](src/test/java/com/seckill/ReconciliationTest.java) | 分布式锁、批量查询和单笔异常隔离 |
+| [CompensationIntegrationTest](src/test/java/com/seckill/CompensationIntegrationTest.java) | 真实 MySQL 和 Redis 下验证并发插单、迟到消息、重复补偿与中断恢复 |
 
 完整测试需使用一次性 MySQL 库 `seckill_order_test` 和隔离 Redis。先配置 `SPRING_DATASOURCE_URL`、数据库凭据和隔离 Redis 连接，再设置 `SECKILL_ORDER_TEST=true`。默认运行会跳过受该开关保护的用例。
 
-本次隔离环境全量测试共 52 项，全部通过。云端故障恢复联调单独执行。
+补偿集成测试直接调用消费者监听方法，云端 RocketMQ 故障恢复联调单独执行。
 
 ### 云端故障恢复联调
 
@@ -271,7 +296,7 @@ $first.orderId -eq $again.orderId
 <a id="roadmap"></a>
 ## 🧩 后续规划
 
-- **异常订单对账**。结合订单、消费结果和预扣记录判断是否需要补发或返还库存。
+- **消费死信处理**。核对消费重试耗尽的订单，补齐生产者已收到确认后发生的消费失败。
 - **订单生命周期**。模拟支付和超时取消，验证两者并发时的订单状态、库存恢复和重新购买。
 - **性能验证**。记录抢购吞吐量、P99 延迟、消息积压和订单可查询时间，核对最终库存。
 

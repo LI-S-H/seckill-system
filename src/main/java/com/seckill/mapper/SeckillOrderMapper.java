@@ -3,9 +3,12 @@ package com.seckill.mapper;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.seckill.dto.SeckillOrderMessage;
 import com.seckill.entity.SeckillOrder;
+import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
+import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 public interface SeckillOrderMapper extends BaseMapper<SeckillOrder> {
     /**
@@ -15,4 +18,14 @@ public interface SeckillOrderMapper extends BaseMapper<SeckillOrder> {
      */
     @Select("SELECT id AS orderId, activity_id AS activityId, user_id AS userId FROM tb_seckill_order WHERE id = #{orderId}")
     Optional<SeckillOrderMessage> findIdentity(long orderId);
+
+    /** 批量核对非空订单号集合，仅返回身份和状态。未落库的订单不出现在结果中。 */
+    @Select("""
+            <script>
+            SELECT id, user_id, activity_id, status FROM tb_seckill_order
+            WHERE id IN
+            <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </script>
+            """)
+    List<SeckillOrder> findForReconciliation(@Param("ids") Set<Long> ids);
 }

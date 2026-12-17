@@ -2,6 +2,11 @@ server:
   address: 127.0.0.1
   port: ${APP_PORT:18089}
 spring:
+  task:
+    scheduling:
+      pool:
+        # 对账扫描不应阻塞每秒执行的消息补投。
+        size: 2
   application:
     name: seckill-system
   config:
@@ -29,6 +34,12 @@ seckill:
     # 仅在 cloud 环境显式开启自动补投。
     retry-enabled: ${SECKILL_RETRY_ENABLED:false}
     scan-interval-ms: 1000
+  reconciliation:
+    # 对账业务和库存补偿完成前保持关闭。
+    enabled: ${SECKILL_RECONCILIATION_ENABLED:false}
+    interval-ms: 60000
+    scan-count: 100
+    batch-size: 500
   login:
     code-ttl: 60s
     token-ttl: 30m

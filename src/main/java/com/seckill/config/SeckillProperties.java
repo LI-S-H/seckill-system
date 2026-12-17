@@ -48,9 +48,13 @@ public record SeckillProperties(@NotNull Duration retention,
         return "seckill:failed:{" + activityId + "}";
     }
 
+    /** 抢购预扣、取消和异常补偿必须共享同一份用户购买标记。 */
+    public static String buyersKey(long activityId) {
+        return "seckill:buyers:{" + activityId + "}";
+    }
+
     /** 按 Lua 的 KEYS 参数顺序返回活动、购买记录和待投递队列键。 */
     public static List<String> keys(long activityId) {
-        String tag = "{" + activityId + "}";
-        return List.of(activityKey(activityId), "seckill:buyers:" + tag, pendingKey(activityId));
+        return List.of(activityKey(activityId), buyersKey(activityId), pendingKey(activityId));
     }
 }
