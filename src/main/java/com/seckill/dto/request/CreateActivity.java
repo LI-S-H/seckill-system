@@ -1,7 +1,8 @@
-package com.seckill.dto;
+package com.seckill.dto.request;
 
 import com.fasterxml.jackson.annotation.JsonFormat;
 import jakarta.validation.constraints.*;
+
 import java.time.LocalDateTime;
 
 /** 商品编号指向已上架商品。价格单位分，库存单位件，时间按北京时间精确到秒。 */

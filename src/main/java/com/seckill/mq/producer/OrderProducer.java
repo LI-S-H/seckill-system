@@ -1,7 +1,7 @@
 package com.seckill.mq.producer;
 
-import com.seckill.dto.SeckillOrderMessage;
-import com.seckill.service.PendingOrderService;
+import com.seckill.mq.message.SeckillOrderMessage;
+import com.seckill.redis.PendingOrderRedis;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.rocketmq.client.producer.SendCallback;
@@ -21,7 +21,7 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class OrderProducer {
     private final RocketMQTemplate rocketMQTemplate;
-    private final PendingOrderService pending;
+    private final PendingOrderRedis pending;
 
     @Value("${seckill.mq.order-topic}")
     private String topic;

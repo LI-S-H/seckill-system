@@ -1,8 +1,8 @@
 package com.seckill.controller;
 
-import com.seckill.dto.LoginFormDTO;
+import com.seckill.dto.request.LoginFormDTO;
 import com.seckill.result.Result;
-import com.seckill.service.IUserService;
+import com.seckill.service.UserService;
 import com.seckill.utils.UserHolder;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Pattern;
@@ -13,7 +13,7 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/user")
 @RequiredArgsConstructor
 public class UserController {
-    private final IUserService users;
+    private final UserService users;
 
     /** 为手机号生成开发验证码，响应不包含验证码。 */
     @PostMapping("/code")

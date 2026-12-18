@@ -1,7 +1,7 @@
 package com.seckill.service;
 
-import com.seckill.dto.OrderTerms;
-import com.seckill.dto.SeckillOrderMessage;
+import com.seckill.dto.internal.OrderTerms;
+import com.seckill.mq.message.SeckillOrderMessage;
 import com.seckill.entity.SeckillOrder;
 import com.seckill.enums.OrderStatus;
 import com.seckill.exception.StockInsufficientException;

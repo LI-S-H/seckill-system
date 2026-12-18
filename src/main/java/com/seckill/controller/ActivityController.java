@@ -1,7 +1,7 @@
 package com.seckill.controller;
 
-import com.seckill.dto.CreateActivity;
-import com.seckill.dto.CreateProduct;
+import com.seckill.dto.request.CreateActivity;
+import com.seckill.dto.request.CreateProduct;
 import com.seckill.result.Result;
 import com.seckill.service.ActivityService;
 import com.seckill.service.SeckillService;

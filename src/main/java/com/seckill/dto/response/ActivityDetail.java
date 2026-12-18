@@ -1,6 +1,7 @@
-package com.seckill.dto;
+package com.seckill.dto.response;
 
 import lombok.Data;
+
 import java.time.LocalDateTime;
 
 /** 活动及商品信息。价格单位分，stock 为展示时剩余件数，status 为发布状态。 */

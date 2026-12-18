@@ -1,17 +1,16 @@
 package com.seckill.service;
 
 import com.seckill.config.SeckillProperties;
-import com.seckill.dto.ActivityDetail;
-import com.seckill.dto.CreateActivity;
-import com.seckill.dto.CreateProduct;
+import com.seckill.dto.request.CreateActivity;
+import com.seckill.dto.request.CreateProduct;
+import com.seckill.dto.response.ActivityDetail;
 import com.seckill.entity.Product;
 import com.seckill.entity.SeckillActivity;
+import com.seckill.exception.ActivityStockException;
 import com.seckill.mapper.ActivityMapper;
 import com.seckill.mapper.ProductMapper;
+import com.seckill.redis.ActivityRedis;
 import lombok.RequiredArgsConstructor;
-import org.springframework.core.io.ClassPathResource;
-import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -20,7 +19,6 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 import java.time.ZoneId;
-import java.util.List;
 
 import static org.springframework.http.HttpStatus.*;
 
@@ -30,17 +28,11 @@ public class ActivityService {
     private static final int DRAFT = 0;
     private static final int PUBLISHED = 1;
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
-    private static final DefaultRedisScript<Long> PUBLISH = new DefaultRedisScript<>();
-
-    static {
-        PUBLISH.setLocation(new ClassPathResource("lua/publish.lua"));
-        PUBLISH.setResultType(Long.class);
-    }
 
     private final SeckillProperties properties;
     private final ActivityMapper mapper;
     private final ProductMapper productMapper;
-    private final StringRedisTemplate redis;
+    private final ActivityRedis activityRedis;
 
     /** 保存上架商品并返回数据库生成的编号。 */
     public long createProduct(CreateProduct product) {
@@ -111,12 +103,9 @@ public class ActivityService {
         long begin = activity.getBeginTime().atZone(ZONE).toInstant().toEpochMilli();
         long end = activity.getEndTime().atZone(ZONE).toInstant().toEpochMilli();
         long expires = Math.addExact(end, properties.retention().toMillis());
-        List<String> keys = List.of(SeckillProperties.activityKey(id), SeckillProperties.preparingKey(id),
-                SeckillProperties.ACTIVITIES);
-        Long ready = redis.execute(PUBLISH, keys, phase, Long.toString(begin), Long.toString(end),
-                activity.getStock().toString(), Long.toString(expires), activity.getInitialStock().toString(),
-                Long.toString(id));
-        if (!Long.valueOf(1).equals(ready)) {
+        boolean ready = activityRedis.publish(id, phase, begin, end,
+                activity.getStock(), expires, activity.getInitialStock());
+        if (!ready) {
             throw new ResponseStatusException(SERVICE_UNAVAILABLE, "活动缓存未就绪，请核对库存");
         }
     }
@@ -144,21 +133,15 @@ public class ActivityService {
 
     /** 旧版 String 仅用于展示，不能用它重新初始化抢购库存。 */
     private int stock(long id) {
-        String stock = redis.<String, String>opsForHash().get(SeckillProperties.activityKey(id), "stock");
-        if (stock == null) {
-            stock = redis.opsForValue().get("seckill:stock:{" + id + "}");
+        Integer remaining;
+        try {
+            remaining = activityRedis.findStock(id);
+        } catch (ActivityStockException e) {
+            throw new ResponseStatusException(SERVICE_UNAVAILABLE, "活动库存异常");
         }
-        if (stock == null) {
+        if (remaining == null) {
             throw new ResponseStatusException(SERVICE_UNAVAILABLE, "活动库存暂不可用");
         }
-        try {
-            int remaining = Integer.parseInt(stock);
-            if (remaining >= 0) {
-                return remaining;
-            }
-        } catch (NumberFormatException ignored) {
-            // 库存损坏属于服务异常，不能被全局参数校验误报成手机号错误。
-        }
-        throw new ResponseStatusException(SERVICE_UNAVAILABLE, "活动库存异常");
+        return remaining;
     }
 }

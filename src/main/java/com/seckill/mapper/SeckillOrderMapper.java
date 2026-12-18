@@ -1,7 +1,7 @@
 package com.seckill.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
-import com.seckill.dto.SeckillOrderMessage;
+import com.seckill.mq.message.SeckillOrderMessage;
 import com.seckill.entity.SeckillOrder;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;

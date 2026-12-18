@@ -1,10 +1,11 @@
 package com.seckill.service;
 
-import com.seckill.dto.SeckillOrderMessage;
 import com.seckill.enums.SeckillResultCode;
+import com.seckill.mq.message.SeckillOrderMessage;
 import com.seckill.mq.producer.OrderProducer;
+import com.seckill.redis.RedisIdWorker;
+import com.seckill.redis.ReservationScript;
 import org.springframework.beans.factory.ObjectProvider;
-import com.seckill.utils.RedisIdWorker;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;

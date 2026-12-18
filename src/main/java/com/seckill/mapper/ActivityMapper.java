@@ -1,8 +1,8 @@
 package com.seckill.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
-import com.seckill.dto.ActivityDetail;
-import com.seckill.dto.OrderTerms;
+import com.seckill.dto.internal.OrderTerms;
+import com.seckill.dto.response.ActivityDetail;
 import com.seckill.entity.SeckillActivity;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;

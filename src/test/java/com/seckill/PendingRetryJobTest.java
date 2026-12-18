@@ -1,12 +1,13 @@
 package com.seckill;
 
 import com.seckill.config.SeckillProperties;
-import com.seckill.dto.SeckillOrderMessage;
+import com.seckill.mq.message.SeckillOrderMessage;
 import com.seckill.mq.producer.OrderProducer;
-import com.seckill.service.PendingRetryJob;
-import com.seckill.service.PendingRetryScript;
-import com.seckill.service.PendingRetryScript.Batch;
-import com.seckill.utils.RedisIdWorker;
+import com.seckill.job.PendingRetryJob;
+import com.seckill.redis.PendingOrderRedis;
+import com.seckill.redis.PendingOrderRedis.Batch;
+import com.seckill.redis.RedisIdWorker;
+import com.seckill.redis.RedisKeys;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -33,7 +34,7 @@ class PendingRetryJobTest {
     @Mock StringRedisTemplate redis;
     @Mock ZSetOperations<String, String> activities;
     @Mock Cursor<TypedTuple<String>> cursor;
-    @Mock PendingRetryScript scripts;
+    @Mock PendingOrderRedis scripts;
     @Mock OrderProducer producer;
     private PendingRetryJob job;
 
@@ -43,7 +44,7 @@ class PendingRetryJobTest {
                 Duration.ofSeconds(30), 100, 500);
         job = new PendingRetryJob(redis, scripts, producer, properties);
         when(redis.opsForZSet()).thenReturn(activities);
-        when(activities.scan(eq(SeckillProperties.ACTIVITIES), any(ScanOptions.class))).thenReturn(cursor);
+        when(activities.scan(eq(RedisKeys.ACTIVITIES), any(ScanOptions.class))).thenReturn(cursor);
         when(cursor.hasNext()).thenReturn(true, false);
         when(cursor.next()).thenReturn(TypedTuple.of("42", 1d));
     }

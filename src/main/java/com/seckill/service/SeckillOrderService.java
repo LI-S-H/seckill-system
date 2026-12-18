@@ -1,7 +1,7 @@
 package com.seckill.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.seckill.dto.OrderDetail;
+import com.seckill.dto.response.OrderDetail;
 import com.seckill.entity.SeckillOrder;
 import com.seckill.mapper.SeckillOrderMapper;
 import lombok.RequiredArgsConstructor;

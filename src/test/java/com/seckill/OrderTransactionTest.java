@@ -1,6 +1,6 @@
 package com.seckill;
 
-import com.seckill.dto.SeckillOrderMessage;
+import com.seckill.mq.message.SeckillOrderMessage;
 import com.seckill.exception.StockInsufficientException;
 import com.seckill.service.OrderTransactionService;
 import org.junit.jupiter.api.Test;

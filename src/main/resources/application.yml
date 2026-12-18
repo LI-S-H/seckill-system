@@ -35,7 +35,7 @@ seckill:
     retry-enabled: ${SECKILL_RETRY_ENABLED:false}
     scan-interval-ms: 1000
   reconciliation:
-    # 对账业务和库存补偿完成前保持关闭。
+    # 默认关闭自动对账，按运行环境显式开启。
     enabled: ${SECKILL_RECONCILIATION_ENABLED:false}
     interval-ms: 60000
     scan-count: 100

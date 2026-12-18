@@ -1,9 +1,9 @@
 package com.seckill;
 
-import com.seckill.dto.SeckillOrderMessage;
+import com.seckill.mq.message.SeckillOrderMessage;
 import com.seckill.mapper.ActivityMapper;
 import com.seckill.mapper.SeckillOrderMapper;
-import com.seckill.utils.RedisIdWorker;
+import com.seckill.redis.RedisIdWorker;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;

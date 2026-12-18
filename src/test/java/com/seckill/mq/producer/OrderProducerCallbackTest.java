@@ -1,10 +1,10 @@
 package com.seckill.mq.producer;
 
-import com.seckill.dto.SeckillOrderMessage;
-import com.seckill.service.PendingOrderService;
-import com.seckill.service.ReservationScript;
+import com.seckill.mq.message.SeckillOrderMessage;
+import com.seckill.redis.PendingOrderRedis;
+import com.seckill.redis.ReservationScript;
 import com.seckill.service.SeckillService;
-import com.seckill.utils.RedisIdWorker;
+import com.seckill.redis.RedisIdWorker;
 import org.apache.rocketmq.client.producer.SendCallback;
 import org.apache.rocketmq.client.producer.SendResult;
 import org.apache.rocketmq.client.producer.SendStatus;
@@ -29,7 +29,7 @@ import static org.mockito.Mockito.*;
 @ExtendWith(OutputCaptureExtension.class)
 class OrderProducerCallbackTest {
     private final RocketMQTemplate mq = mock(RocketMQTemplate.class);
-    private final PendingOrderService pending = mock(PendingOrderService.class);
+    private final PendingOrderRedis pending = mock(PendingOrderRedis.class);
     private final OrderProducer producer = new OrderProducer(mq, pending);
     private final SeckillOrderMessage order = new SeckillOrderMessage(91, 1, 2);
 

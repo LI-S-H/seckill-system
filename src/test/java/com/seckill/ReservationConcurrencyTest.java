@@ -1,7 +1,7 @@
 package com.seckill;
 
-import com.seckill.config.SeckillProperties;
-import com.seckill.service.ReservationScript;
+import com.seckill.redis.RedisKeys;
+import com.seckill.redis.ReservationScript;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -41,7 +41,7 @@ class ReservationConcurrencyTest {
 
     private void race(int requests, int stock, boolean sameUser) throws Exception {
         long id = ThreadLocalRandom.current().nextLong(1L << 40, 1L << 50);
-        List<String> keys = SeckillProperties.keys(id);
+        List<String> keys = List.of(RedisKeys.activity(id), RedisKeys.buyers(id), RedisKeys.pending(id));
         List<?> missing = script.execute(id, 1, 1);
 
         assertThat(missing).isEqualTo(List.of(1L));

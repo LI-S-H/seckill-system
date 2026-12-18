@@ -1,10 +1,11 @@
 package com.seckill;
 
 import com.seckill.config.SeckillProperties;
-import com.seckill.dto.SeckillOrderMessage;
+import com.seckill.mq.message.SeckillOrderMessage;
 import com.seckill.mq.producer.OrderProducer;
-import com.seckill.service.PendingRetryJob;
-import com.seckill.service.PendingRetryScript;
+import com.seckill.job.PendingRetryJob;
+import com.seckill.redis.PendingOrderRedis;
+import com.seckill.redis.RedisKeys;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -27,15 +28,16 @@ import static org.mockito.Mockito.*;
 @EnabledIfEnvironmentVariable(named = "SECKILL_ORDER_TEST", matches = "true")
 class PendingRetryTest {
     @Autowired StringRedisTemplate redis;
-    @Autowired PendingRetryScript scripts;
+    @Autowired PendingOrderRedis scripts;
     @Autowired SeckillProperties properties;
 
     @Test
     void preservesLongIdsAndRejectsInvalidMembers() {
-        assertThat(PendingRetryScript.parse(42, "123:9223372036854775807"))
-                .isEqualTo(new SeckillOrderMessage(Long.MAX_VALUE, 42, 123));
+        var parsed = SeckillOrderMessage.parse(42, "123:9223372036854775807");
+        assertThat(parsed).isEqualTo(new SeckillOrderMessage(Long.MAX_VALUE, 42, 123));
+        assertThat(parsed.member()).isEqualTo("123:9223372036854775807");
         for (String member : List.of("1", "1:0", ":2", "1:2:3", "3:xyz", "01:2")) {
-            assertThatThrownBy(() -> PendingRetryScript.parse(42, member))
+            assertThatThrownBy(() -> SeckillOrderMessage.parse(42, member))
                     .isInstanceOf(IllegalArgumentException.class);
         }
     }
@@ -46,32 +48,32 @@ class PendingRetryTest {
         String member = "123:9223372036854775807";
         long end = System.currentTimeMillis() + 600000;
         var zset = redis.opsForZSet();
-        assertThat(zset.addIfAbsent(SeckillProperties.ACTIVITIES, Long.toString(id), end)).isTrue();
+        assertThat(zset.addIfAbsent(RedisKeys.ACTIVITIES, Long.toString(id), end)).isTrue();
         try {
-            zset.add(SeckillProperties.pendingKey(id), member, end);
+            zset.add(RedisKeys.pending(id), member, end);
             OrderProducer producer = mock(OrderProducer.class);
-            PendingRetryScript spyScripts = spy(scripts);
+            PendingOrderRedis spyScripts = spy(scripts);
             new PendingRetryJob(redis, spyScripts, producer, properties).run();
             verify(spyScripts, atLeastOnce()).claim(id);
             verifyNoInteractions(producer);
-            assertThat(zset.score(SeckillProperties.pendingKey(id), member)).isEqualTo((double) end);
-            assertThat(zset.score(SeckillProperties.ACTIVITIES, Long.toString(id))).isEqualTo((double) end);
+            assertThat(zset.score(RedisKeys.pending(id), member)).isEqualTo((double) end);
+            assertThat(zset.score(RedisKeys.ACTIVITIES, Long.toString(id))).isEqualTo((double) end);
         } finally {
-            zset.remove(SeckillProperties.pendingKey(id), member);
-            zset.remove(SeckillProperties.ACTIVITIES, Long.toString(id));
+            zset.remove(RedisKeys.pending(id), member);
+            zset.remove(RedisKeys.ACTIVITIES, Long.toString(id));
         }
     }
 
     @Test
     void claimsOnlyFirstFiveHundredDueMembersAndReschedulesTogether() {
         long id = ThreadLocalRandom.current().nextLong(1L << 48, 1L << 50);
-        String key = SeckillProperties.pendingKey(id);
+        String key = RedisKeys.pending(id);
         var zset = redis.opsForZSet();
         Set<TypedTuple<String>> entries = new LinkedHashSet<>();
         for (int i = 1; i <= 501; i++) {
             entries.add(TypedTuple.of(i + ":9223372036854775807", (double) i));
         }
-        assertThat(zset.addIfAbsent(SeckillProperties.ACTIVITIES, Long.toString(id), 1)).isTrue();
+        assertThat(zset.addIfAbsent(RedisKeys.ACTIVITIES, Long.toString(id), 1)).isTrue();
         try {
             zset.add(key, entries);
             redis.expire(key, Duration.ofMinutes(1));
@@ -83,7 +85,7 @@ class PendingRetryTest {
             assertThat(scripts.claim(id).members()).containsExactly("501:9223372036854775807");
         } finally {
             redis.expire(key, Duration.ZERO);
-            zset.remove(SeckillProperties.ACTIVITIES, Long.toString(id));
+            zset.remove(RedisKeys.ACTIVITIES, Long.toString(id));
         }
     }
 
@@ -92,10 +94,10 @@ class PendingRetryTest {
         assertThatThrownBy(() -> scripts.claim(0)).isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("参数");
         long id = ThreadLocalRandom.current().nextLong(1L << 48, 1L << 50);
-        String key = SeckillProperties.pendingKey(id);
-        String failed = SeckillProperties.failedKey(id);
+        String key = RedisKeys.pending(id);
+        String failed = RedisKeys.failed(id);
         var order = new SeckillOrderMessage(99, id, 8);
-        var batch = new PendingRetryScript.Batch(100, 5100, List.of("8:99"));
+        var batch = new PendingOrderRedis.Batch(100, 5100, List.of("8:99"));
         redis.opsForValue().set(key, "invalid", Duration.ofSeconds(30));
         try {
             assertThatThrownBy(() -> scripts.claim(id)).isInstanceOf(IllegalStateException.class)
@@ -115,10 +117,10 @@ class PendingRetryTest {
     @Test
     void ignoresStaleClaimsAndRepeatedTransfers() {
         long id = ThreadLocalRandom.current().nextLong(1L << 48, 1L << 50);
-        String key = SeckillProperties.pendingKey(id);
-        String failed = SeckillProperties.failedKey(id);
+        String key = RedisKeys.pending(id);
+        String failed = RedisKeys.failed(id);
         var order = new SeckillOrderMessage(99, id, 8);
-        var batch = new PendingRetryScript.Batch(100, 5100, List.of("8:99"));
+        var batch = new PendingOrderRedis.Batch(100, 5100, List.of("8:99"));
         try {
             assertThat(scripts.moveToFailed(order, batch)).isFalse();
             redis.opsForZSet().add(key, "8:99", 10100);

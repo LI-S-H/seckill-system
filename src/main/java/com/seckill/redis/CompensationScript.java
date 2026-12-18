@@ -1,7 +1,6 @@
-package com.seckill.service;
+package com.seckill.redis;
 
-import com.seckill.config.SeckillProperties;
-import com.seckill.dto.FailedOrder;
+import com.seckill.dto.internal.FailedOrder;
 import lombok.RequiredArgsConstructor;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -10,6 +9,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.List;
 
+/** 异常订单库存补偿与已确认订单清理的 Lua 封装。 */
 @Component
 @RequiredArgsConstructor
 public class CompensationScript {
@@ -32,8 +32,8 @@ public class CompensationScript {
     /** 只在同一订单的 FAILED 已提交后调用。异常或无法确认时保留 failed 供复核。 */
     public Result execute(FailedOrder failed) {
         var order = failed.order();
-        var keys = List.of(SeckillProperties.activityKey(order.activityId()),
-                SeckillProperties.buyersKey(order.activityId()), SeckillProperties.failedKey(order.activityId()));
+        var keys = List.of(RedisKeys.activity(order.activityId()),
+                RedisKeys.buyers(order.activityId()), RedisKeys.failed(order.activityId()));
         Long result = redis.execute(SCRIPT, keys, Long.toString(order.userId()),
                 Long.toString(order.orderId()), Long.toString(failed.failedAtMillis()));
         if (result == null) {
@@ -49,7 +49,7 @@ public class CompensationScript {
 
     /** 已确认正常落库的订单只清理原分值对应的异常记录，返回是否清理成功。 */
     public boolean clearConfirmed(FailedOrder failed) {
-        Long result = redis.execute(CLEAR, List.of(SeckillProperties.failedKey(failed.order().activityId())),
+        Long result = redis.execute(CLEAR, List.of(RedisKeys.failed(failed.order().activityId())),
                 failed.member(), Long.toString(failed.failedAtMillis()));
         return Long.valueOf(1).equals(result);
     }

@@ -1,12 +1,13 @@
 package com.seckill;
 
-import com.seckill.dto.FailedOrder;
-import com.seckill.dto.SeckillOrderMessage;
+import com.seckill.dto.internal.FailedOrder;
 import com.seckill.entity.SeckillActivity;
 import com.seckill.entity.SeckillOrder;
+import com.seckill.mapper.ActivityMapper;
 import com.seckill.mapper.SeckillOrderMapper;
-import com.seckill.service.CompensationScript;
-import com.seckill.service.FailedOrderHandler;
+import com.seckill.mq.message.SeckillOrderMessage;
+import com.seckill.redis.CompensationScript;
+import com.seckill.service.OrderReconciliationService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -14,14 +15,17 @@ import org.springframework.dao.DuplicateKeyException;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Set;
 
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.*;
 
-class FailedOrderHandlerTest {
+class OrderReconciliationServiceTest {
     private final SeckillOrderMapper orders = mock(SeckillOrderMapper.class);
+    private final ActivityMapper activities = mock(ActivityMapper.class);
     private final CompensationScript script = mock(CompensationScript.class);
-    private final FailedOrderHandler handler = new FailedOrderHandler(orders, script);
+    private final OrderReconciliationService service = new OrderReconciliationService(orders, activities, script);
     private final FailedOrder failed = new FailedOrder(new SeckillOrderMessage(900001, 1001, 2001), 100);
 
     private SeckillOrder existing(int status) {
@@ -47,7 +51,7 @@ class FailedOrderHandlerTest {
     void conflictRechecksCommittedOrderBeforeChoosingAction(int status) {
         when(orders.insert(any(SeckillOrder.class))).thenThrow(new DuplicateKeyException("主键冲突"));
         when(orders.selectById(900001L)).thenReturn(existing(status));
-        handler.reconcile(failed, null, activity());
+        service.reconcileOrder(failed, null, activity());
         if (status == 5) {
             verify(script).execute(failed);
         } else {
@@ -60,15 +64,15 @@ class FailedOrderHandlerTest {
     void missingOrMismatchedActivityCannotCreateFailedOrder() {
         var wrong = activity();
         wrong.setId(1002L);
-        assertThatThrownBy(() -> handler.reconcile(failed, null, wrong)).isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> handler.reconcile(failed, null, null)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> service.reconcileOrder(failed, null, wrong)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> service.reconcileOrder(failed, null, null)).isInstanceOf(IllegalStateException.class);
         verifyNoInteractions(orders, script);
     }
 
     @Test
     void unresolvedConflictKeepsFailedRecord() {
         when(orders.insert(any(SeckillOrder.class))).thenThrow(new DuplicateKeyException("主键冲突"));
-        assertThatThrownBy(() -> handler.reconcile(failed, null, activity()))
+        assertThatThrownBy(() -> service.reconcileOrder(failed, null, activity()))
                 .isInstanceOf(IllegalStateException.class);
         verifyNoInteractions(script);
     }
@@ -82,9 +86,46 @@ class FailedOrderHandlerTest {
         var wrongId = existing(5);
         wrongId.setId(900002L);
         for (var order : List.of(wrongUser, wrongActivity, wrongId, existing(3))) {
-            assertThatThrownBy(() -> handler.reconcile(failed, order, null))
+            assertThatThrownBy(() -> service.reconcileOrder(failed, order, null))
                     .isInstanceOf(IllegalArgumentException.class);
         }
         verifyNoInteractions(script, orders);
+    }
+
+    @Test
+    void batchQueriesOnceAndContinuesAfterOneOrderFails() {
+        var second = new FailedOrder(new SeckillOrderMessage(900002, 1002, 2002), 100);
+        when(orders.findForReconciliation(anySet())).thenReturn(List.of(existing(5)));
+        when(activities.selectByIds(Set.of(1002L))).thenReturn(List.of());
+        when(script.execute(failed)).thenReturn(CompensationScript.Result.RESTORED);
+
+        assertThatCode(() -> service.reconcileBatch(Set.of(failed, second))).doesNotThrowAnyException();
+
+        verify(orders).findForReconciliation(Set.of(900001L, 900002L));
+        verify(activities).selectByIds(Set.of(1002L));
+        verify(script).execute(failed);
+        verify(script, never()).execute(second);
+        verifyNoMoreInteractions(script);
+    }
+
+    @Test
+    void batchSkipsDuplicateOrderIdsAndKeepsRecords() {
+        var repeated = new FailedOrder(new SeckillOrderMessage(900001, 1001, 2001), 200);
+        when(orders.findForReconciliation(Set.of(900001L))).thenReturn(List.of());
+
+        assertThatCode(() -> service.reconcileBatch(Set.of(failed, repeated))).doesNotThrowAnyException();
+
+        verify(orders).findForReconciliation(Set.of(900001L));
+        verifyNoInteractions(activities, script);
+    }
+
+    @Test
+    void batchQueryFailureLeavesAllRecordsForNextRound() {
+        when(orders.findForReconciliation(anySet())).thenThrow(new IllegalStateException("模拟数据库异常"));
+
+        assertThatCode(() -> service.reconcileBatch(Set.of(failed))).doesNotThrowAnyException();
+
+        verify(orders).findForReconciliation(Set.of(900001L));
+        verifyNoInteractions(activities, script);
     }
 }

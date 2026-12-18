@@ -6,7 +6,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.transaction.annotation.Propagation;
 import java.time.Instant;
 import java.time.LocalDateTime;
-import com.seckill.dto.ActivityDetail;
+import com.seckill.dto.response.ActivityDetail;
 import static org.assertj.core.api.Assertions.assertThat;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;

@@ -1,16 +1,16 @@
 package com.seckill;
 
-import com.seckill.config.SeckillProperties;
-import com.seckill.dto.FailedOrder;
-import com.seckill.dto.SeckillOrderMessage;
+import com.seckill.dto.internal.FailedOrder;
 import com.seckill.enums.OrderStatus;
+import com.seckill.job.ReconciliationJob;
 import com.seckill.mapper.ActivityMapper;
 import com.seckill.mapper.SeckillOrderMapper;
 import com.seckill.mq.consumer.OrderConsumer;
-import com.seckill.service.CompensationScript;
-import com.seckill.service.FailedOrderHandler;
+import com.seckill.mq.message.SeckillOrderMessage;
+import com.seckill.redis.CompensationScript;
+import com.seckill.redis.RedisKeys;
+import com.seckill.service.OrderReconciliationService;
 import com.seckill.service.OrderTransactionService;
-import com.seckill.service.ReconciliationJob;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -23,6 +23,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 
+import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -48,15 +49,15 @@ class CompensationIntegrationTest {
     @Autowired SeckillOrderMapper orders;
     @Autowired OrderTransactionService transactions;
     @Autowired ReconciliationJob job;
-    @Autowired FailedOrderHandler handler;
+    @Autowired OrderReconciliationService reconciliation;
     @Autowired CompensationScript script;
 
     private final long id = ThreadLocalRandom.current().nextLong(1000000, 1000000000);
     private final long orderId = 918000000000000000L + id;
     private final FailedOrder failed = new FailedOrder(new SeckillOrderMessage(orderId, id, 7), 100);
-    private final String activity = SeckillProperties.activityKey(id);
-    private final String buyers = SeckillProperties.buyersKey(id);
-    private final String queue = SeckillProperties.failedKey(id);
+    private final String activity = RedisKeys.activity(id);
+    private final String buyers = RedisKeys.buyers(id);
+    private final String queue = RedisKeys.failed(id);
     private OrderConsumer consumer;
 
     @BeforeEach
@@ -109,7 +110,7 @@ class CompensationIntegrationTest {
     void consumerWinsAfterInitialLookup() {
         consumer.onMessage(failed.order());
         // 批量查询时订单尚不存在，插入时消费事务已提交。
-        handler.reconcile(failed, null, activities.selectById(id));
+        reconciliation.reconcileOrder(failed, null, activities.selectById(id));
         assertState(OrderStatus.UNPAID);
     }
 
@@ -117,11 +118,32 @@ class CompensationIntegrationTest {
     void concurrentDeliveryAndReconciliationAgreeOnOneOutcome() throws Exception {
         var snapshot = activities.selectById(id);
         var delivery = CompletableFuture.runAsync(() -> consumer.onMessage(failed.order()));
-        var reconciliation = CompletableFuture.runAsync(() -> handler.reconcile(failed, null, snapshot));
-        CompletableFuture.allOf(delivery, reconciliation).get(10, TimeUnit.SECONDS);
+        var compensationTask = CompletableFuture.runAsync(
+                () -> reconciliation.reconcileOrder(failed, null, snapshot));
+        CompletableFuture.allOf(delivery, compensationTask).get(10, TimeUnit.SECONDS);
         var status = OrderStatus.fromCode(orders.selectById(orderId).getStatus());
         assertThat(status).isIn(OrderStatus.UNPAID, OrderStatus.FAILED);
         assertState(status);
+    }
+
+    @Test
+    void jobContinuesOtherOrdersWhenOneRecordConflicts() {
+        long conflictOrderId = orderId + 2;
+        jdbc.update("""
+                INSERT INTO tb_seckill_order (id, user_id, activity_id, product_id, amount, status, expire_time)
+                VALUES (?, 8, ?, ?, 50, 5, NOW())
+                """, conflictOrderId, id, id);
+        redis.opsForZSet().add(queue, "7:" + conflictOrderId, 200);
+        try {
+            assertThat(job.runOnce()).isTrue();
+
+            assertState(OrderStatus.FAILED);
+            assertThat(redis.opsForZSet().score(queue, "7:" + conflictOrderId)).isEqualTo(200d);
+            assertThat(orders.selectById(conflictOrderId).getStatus()).isEqualTo(OrderStatus.FAILED.getCode());
+        } finally {
+            redis.opsForZSet().remove(queue, "7:" + conflictOrderId);
+            redis.expire(queue, Duration.ZERO);
+        }
     }
 
     @Test

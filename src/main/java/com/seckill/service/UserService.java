@@ -1,58 +1,40 @@
-package com.seckill.service.impl;
+package com.seckill.service;
 
 import cn.hutool.core.util.IdUtil;
 import cn.hutool.core.util.RandomUtil;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.seckill.config.LoginProperties;
-import com.seckill.dto.LoginFormDTO;
+import com.seckill.dto.request.LoginFormDTO;
 import com.seckill.entity.User;
 import com.seckill.mapper.UserMapper;
-import com.seckill.service.IUserService;
+import com.seckill.redis.LoginRedis;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
-import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 
 import java.security.SecureRandom;
-import java.util.List;
 import java.util.Locale;
 
 @Service
 @RequiredArgsConstructor
-public class UserServiceImpl implements IUserService {
+public class UserService {
     private static final SecureRandom RANDOM = new SecureRandom();
-    // 校验和失效必须原子完成，错误验证码不能消耗正确验证码。
-    private static final DefaultRedisScript<Long> VERIFY = new DefaultRedisScript<>("""
-            if redis.call('GET', KEYS[1]) == ARGV[1] then
-                return redis.call('DEL', KEYS[1])
-            end
-            return 0
-            """, Long.class);
-    private static final DefaultRedisScript<Long> SAVE_SESSION = new DefaultRedisScript<>("""
-            redis.call('HSET', KEYS[1], 'id', ARGV[1], 'nickName', ARGV[2], 'icon', ARGV[3])
-            return redis.call('PEXPIRE', KEYS[1], ARGV[4])
-            """, Long.class);
     private final UserMapper users;
-    private final StringRedisTemplate redis;
-    private final LoginProperties properties;
+    private final LoginRedis loginRedis;
 
-    @Override
+    /** 在开发环境为已校验的手机号生成限时验证码。 */
     public void sendCode(String phone) {
         String code = String.format(Locale.ROOT, "%06d", RANDOM.nextInt(1000000));
-        redis.opsForValue().set(LoginProperties.CODE_KEY + phone, code, properties.codeTtl());
+        loginRedis.saveCode(phone, code);
     }
 
-    @Override
+    /** 使用手机号和验证码登录，首次登录自动注册并返回令牌。 */
     public String login(LoginFormDTO form) {
-        Long verified = redis.execute(VERIFY, List.of(LoginProperties.CODE_KEY + form.phone()), form.code());
-        if (!Long.valueOf(1).equals(verified)) {
+        if (!loginRedis.verifyCode(form.phone(), form.code())) {
             throw new IllegalArgumentException("验证码无效");
         }
         User user = findOrRegister(form.phone());
         String token = IdUtil.simpleUUID();
-        redis.execute(SAVE_SESSION, List.of(LoginProperties.TOKEN_KEY + token),
-                user.getId().toString(), user.getNickName(), user.getIcon(), Long.toString(properties.tokenTtl().toMillis()));
+        loginRedis.saveSession(token, user.getId(), user.getNickName(), user.getIcon());
         return token;
     }
 

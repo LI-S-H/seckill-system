@@ -1,9 +1,11 @@
-package com.seckill.service;
+package com.seckill.job;
 
 import com.seckill.config.SeckillProperties;
-import com.seckill.dto.SeckillOrderMessage;
+import com.seckill.mq.message.SeckillOrderMessage;
 import com.seckill.mq.producer.OrderProducer;
-import com.seckill.utils.RedisIdWorker;
+import com.seckill.redis.PendingOrderRedis;
+import com.seckill.redis.RedisIdWorker;
+import com.seckill.redis.RedisKeys;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -22,7 +24,7 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class PendingRetryJob {
     private final StringRedisTemplate redis;
-    private final PendingRetryScript scripts;
+    private final PendingOrderRedis pendingRedis;
     private final OrderProducer producer;
     private final SeckillProperties properties;
 
@@ -30,7 +32,7 @@ public class PendingRetryJob {
     @Scheduled(fixedDelayString = "${seckill.reservation.scan-interval-ms}")
     public void run() {
         var options = ScanOptions.scanOptions().count(properties.scanCount()).build();
-        try (var cursor = redis.opsForZSet().scan(SeckillProperties.ACTIVITIES, options)) {
+        try (var cursor = redis.opsForZSet().scan(RedisKeys.ACTIVITIES, options)) {
             while (cursor.hasNext()) {
                 String id = cursor.next().getValue();
                 try {
@@ -38,7 +40,7 @@ public class PendingRetryJob {
                     if (activityId <= 0 || !Long.toString(activityId).equals(id)) {
                         throw new IllegalArgumentException("活动编号无效");
                     }
-                    process(activityId);
+                    retryActivity(activityId);
                 } catch (RuntimeException e) {
                     log.error("活动 {} 补投处理失败，保留待投递记录", id, e);
                 }
@@ -46,31 +48,30 @@ public class PendingRetryJob {
         }
     }
 
-    /** 单条异常不能阻断同一批其他订单，领取的成员仍由 pending 持有。 */
-    private void process(long activityId) {
-        var batch = scripts.claim(activityId);
+    /**
+     * 处理一场活动的待投递订单：领取、解析、判断补投窗口，超时转移或重新投递。
+     * 单条异常不能阻断同批其他订单，领取的成员仍由 pending 持有。
+     */
+    private void retryActivity(long activityId) {
+        var batch = pendingRedis.claim(activityId);
         for (String member : batch.members()) {
             try {
-                retry(PendingRetryScript.parse(activityId, member), batch);
+                // 1. 解析原始订单，成员格式由消息类型统一校验。
+                var order = SeckillOrderMessage.parse(activityId, member);
+                // 2. 从订单号高 32 位还原生成时间，统一为毫秒后计算订单年龄。
+                long ageMillis = batch.nowMillis() - RedisIdWorker.latestCreatedMillis(order.orderId());
+                // 3. 超过补投窗口转入异常集合，禁止直接恢复库存。
+                if (ageMillis >= properties.retryWindow().toMillis()) {
+                    if (pendingRedis.moveToFailed(order, batch)) {
+                        log.warn("订单 {} 超过补投窗口，已转入异常集合，活动 {}", order.orderId(), order.activityId());
+                    }
+                    continue;
+                }
+                // 4. 窗口内复用原订单号重新投递；发送前不删除 pending，由 SEND_OK 回调清理。
+                producer.send(order);
             } catch (RuntimeException e) {
                 log.error("补投订单处理失败，活动 {}，成员 {}", activityId, member, e);
             }
         }
-    }
-
-    /** 只处理本轮领取的原始订单，不能再次预扣。 */
-    private void retry(SeckillOrderMessage order, PendingRetryScript.Batch batch) {
-        // 按 RedisIdWorker 的起始秒数和订单号高 32 位还原生成时间，统一为毫秒。
-        long ageMillis = batch.nowMillis() - RedisIdWorker.latestCreatedMillis(order.orderId());
-        // 用 batch.nowMillis() 比较订单年龄与 properties.retryWindow().toMillis()，注意秒级精度。
-        if (ageMillis >= properties.retryWindow().toMillis()) {
-            if (scripts.moveToFailed(order, batch)) {
-                // 达到窗口时调用 scripts.moveToFailed(order, batch) 后返回，禁止直接恢复库存。
-                log.warn("订单 {} 超过补投窗口，已转入异常集合，活动 {}", order.orderId(), order.activityId());
-            }
-            return;
-        }
-        // 窗口内调用 producer.send(order)，复用原订单号和 SEND_OK 回调，发送前不要移除 pending
-        producer.send(order);
     }
 }

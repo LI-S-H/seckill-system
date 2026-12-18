@@ -1,6 +1,6 @@
 package com.seckill.mq.consumer;
 
-import com.seckill.dto.SeckillOrderMessage;
+import com.seckill.mq.message.SeckillOrderMessage;
 import com.seckill.exception.StockInsufficientException;
 import com.seckill.mapper.SeckillOrderMapper;
 import com.seckill.service.OrderTransactionService;

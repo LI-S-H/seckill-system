@@ -38,7 +38,7 @@
 
 | 模块 | 主要行为 | 代码入口 |
 | --- | --- | --- |
-| 用户认证 | 手机验证码登录，首次登录自动注册。验证码 60 秒内有效，校验成功后立即失效 | [UserServiceImpl](src/main/java/com/seckill/service/impl/UserServiceImpl.java) |
+| 用户认证 | 手机验证码登录，首次登录自动注册。验证码 60 秒内有效，校验成功后立即失效 | [UserService](src/main/java/com/seckill/service/UserService.java) |
 | 会话管理 | 通过 `authorization` 请求头恢复用户身份，有效会话续期至 30 分钟 | [RefreshInterceptor](src/main/java/com/seckill/interceptor/RefreshInterceptor.java) |
 | 商品管理 | 录入商品名称和原价，MyBatis-Plus 回填数据库生成的商品 ID | [ProductMapper](src/main/java/com/seckill/mapper/ProductMapper.java) |
 | 活动管理 | 校验商品上架状态、活动价格和起止时间，保存草稿并分配场次库存 | [ActivityService](src/main/java/com/seckill/service/ActivityService.java) |
@@ -46,8 +46,8 @@
 | 抢购受理 | 从登录会话获取用户 ID，活动期间重复请求返回原订单号 | [SeckillService](src/main/java/com/seckill/service/SeckillService.java) |
 | 消息投递 | 首次预扣成功后异步发送，收到 `SEND_OK` 后清理待投递记录 | [OrderProducer](src/main/java/com/seckill/mq/producer/OrderProducer.java) |
 | 订单消费 | 调用下单事务，遇到唯一键冲突时核对消息身份 | [OrderConsumer](src/main/java/com/seckill/mq/consumer/OrderConsumer.java) |
-| 消息补投 | 按活动领取到期订单，超过补投窗口后转入异常集合 | [PendingRetryJob](src/main/java/com/seckill/service/PendingRetryJob.java) |
-| 异常对账 | 批量核对订单，补建失败记录并按原订单号返还预扣库存 | [ReconciliationJob](src/main/java/com/seckill/service/ReconciliationJob.java) |
+| 消息补投 | 按活动领取到期订单，超过补投窗口后转入异常集合 | [PendingRetryJob](src/main/java/com/seckill/job/PendingRetryJob.java) |
+| 异常对账 | 批量核对订单，补建失败记录并按原订单号返还预扣库存 | [ReconciliationJob](src/main/java/com/seckill/job/ReconciliationJob.java) |
 | 订单查询 | 按订单号和登录用户查询本人订单 | [SeckillOrderService](src/main/java/com/seckill/service/SeckillOrderService.java) |
 
 <a id="architecture"></a>
@@ -112,9 +112,9 @@ flowchart TD
 
 ### 异常订单对账
 
-[对账任务](src/main/java/com/seckill/service/ReconciliationJob.java) 默认关闭，由 `SECKILL_RECONCILIATION_ENABLED` 单独控制。启用后每轮间隔 60 秒，使用 Redisson 非阻塞锁，每次仅持锁实例执行。任务扫描 `seckill:failed:*`，跨活动每批最多 500 条，按订单号去重查询 MySQL，尾批同样处理。活动从发布索引移除后，遗留的异常记录仍可被发现。
+[对账任务](src/main/java/com/seckill/job/ReconciliationJob.java) 默认关闭，由 `SECKILL_RECONCILIATION_ENABLED` 单独控制。启用后每轮间隔 60 秒，使用 Redisson 非阻塞锁，每次仅持锁实例执行。任务扫描 `seckill:failed:*`，跨活动每批最多 500 条，按订单号去重查询 MySQL，尾批同样处理。活动从发布索引移除后，遗留的异常记录仍可被发现。
 
-[单笔核对](src/main/java/com/seckill/service/FailedOrderHandler.java) 会比对订单号、用户 ID 和活动 ID。每批只为缺少订单的活动补查一次活动信息，同场活动复用查询结果。
+[对账业务](src/main/java/com/seckill/service/OrderReconciliationService.java) 按批查询订单并逐笔核对订单号、用户 ID 和活动 ID。每批只为缺少订单的活动补查一次活动信息，同场活动复用查询结果。
 
 | MySQL 查询结果 | 处理方式 |
 | --- | --- |
@@ -273,8 +273,9 @@ $first.orderId -eq $again.orderId
 | [PendingRetryTest](src/test/java/com/seckill/PendingRetryTest.java) | Redis 批量领取、顺延、迟到转移与异常键 |
 | [PendingRetryJobTest](src/test/java/com/seckill/PendingRetryJobTest.java) | 补投截止时刻、并发确认后跳过转移和单条异常隔离 |
 | [OrderConsumerDatabaseTest](src/test/java/com/seckill/mq/consumer/OrderConsumerDatabaseTest.java) | 验证重复消费时的订单数量与库存变化 |
-| [FailedOrderHandlerTest](src/test/java/com/seckill/FailedOrderHandlerTest.java) | 插入冲突复查、身份和订单状态校验 |
-| [ReconciliationTest](src/test/java/com/seckill/ReconciliationTest.java) | 分布式锁、批量查询和单笔异常隔离 |
+| [OrderReconciliationServiceTest](src/test/java/com/seckill/OrderReconciliationServiceTest.java) | 插入冲突复查、身份和订单状态校验、批次查询与单笔异常隔离 |
+| [ReconciliationTest](src/test/java/com/seckill/ReconciliationTest.java) | 分布式锁、跨活动批次扫描与异常成员跳过 |
+| [RedisKeysTest](src/test/java/com/seckill/RedisKeysTest.java) | 核对所有 Redis 键名和扫描表达式保持兼容 |
 | [CompensationIntegrationTest](src/test/java/com/seckill/CompensationIntegrationTest.java) | 真实 MySQL 和 Redis 下验证并发插单、迟到消息、重复补偿与中断恢复 |
 
 完整测试需使用一次性 MySQL 库 `seckill_order_test` 和隔离 Redis。先配置 `SPRING_DATASOURCE_URL`、数据库凭据和隔离 Redis 连接，再设置 `SECKILL_ORDER_TEST=true`。默认运行会跳过受该开关保护的用例。

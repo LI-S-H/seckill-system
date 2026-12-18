@@ -1,4 +1,4 @@
-package com.seckill.dto;
+package com.seckill.dto.response;
 
 import lombok.AllArgsConstructor;
 import lombok.Data;

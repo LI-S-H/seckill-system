@@ -1,7 +1,7 @@
 package com.seckill;
 
 import com.seckill.utils.UserHolder;
-import com.seckill.utils.RedisIdWorker;
+import com.seckill.redis.RedisIdWorker;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
