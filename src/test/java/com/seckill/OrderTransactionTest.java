@@ -3,6 +3,11 @@ package com.seckill;
 import com.seckill.mq.message.SeckillOrderMessage;
 import com.seckill.exception.StockInsufficientException;
 import com.seckill.service.OrderTransactionService;
+import com.seckill.service.SeckillOrderService;
+import com.seckill.enums.OrderCancelReason;
+import com.seckill.enums.OrderCancelResult;
+import com.seckill.enums.OrderPayResult;
+import com.seckill.mq.message.OrderCancelMessage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,6 +36,35 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class OrderTransactionTest {
     @Autowired OrderTransactionService service;
     @Autowired JdbcTemplate jdbc;
+    @Autowired SeckillOrderService ordersService;
+
+    @Test
+    void databaseDeadlineSeparatesPaymentAndTimeout() throws Exception {
+        runCase(107, 2, 1, i -> new SeckillOrderMessage(70001, 107, 17), 1, 0);
+        assertThat(ordersService.cancel(70001, null, OrderCancelReason.TIMEOUT)).isEqualTo(OrderCancelResult.NOT_DUE);
+        assertThat(ordersService.pay(70001, 18)).isEqualTo(OrderPayResult.NOT_FOUND);
+        assertThat(ordersService.pay(70001, 17)).isEqualTo(OrderPayResult.PAID);
+        assertThat(ordersService.pay(70001, 17)).isEqualTo(OrderPayResult.ALREADY_PAID);
+
+        service.createOrder(new SeckillOrderMessage(70002, 107, 18));
+        jdbc.update("UPDATE tb_seckill_order SET expire_time=NOW() WHERE id=70002");
+        assertThat(ordersService.pay(70002, 18)).isEqualTo(OrderPayResult.EXPIRED);
+        var timeout = new OrderCancelMessage(70002, 107, 18, OrderCancelReason.TIMEOUT);
+        assertThat(service.cancelOrder(timeout)).isTrue();
+        assertThat(service.cancelOrder(timeout)).isFalse();
+        assertThat(ordersService.pay(70002, 18)).isEqualTo(OrderPayResult.CANCELLED);
+        assertThat(jdbc.queryForObject("SELECT stock FROM tb_seckill_activity WHERE id=107", Integer.class)).isOne();
+    }
+
+    @Test
+    void rejectedStockRestoreRollsBackCancellation() throws Exception {
+        runCase(108, 1, 1, i -> new SeckillOrderMessage(80001, 108, 18), 1, 0);
+        jdbc.update("UPDATE tb_seckill_activity SET stock=initial_stock WHERE id=108");
+        var cancel = new OrderCancelMessage(80001, 108, 18, OrderCancelReason.USER);
+        assertThatThrownBy(() -> service.cancelOrder(cancel))
+                .isInstanceOf(OrderTransactionService.RestoreRejectedException.class);
+        assertThat(jdbc.queryForObject("SELECT status FROM tb_seckill_order WHERE id=80001", Integer.class)).isOne();
+    }
 
     private enum Outcome { CREATED, DUPLICATE, SOLD_OUT }
 
@@ -75,7 +109,8 @@ class OrderTransactionTest {
         assertThat(jdbc.queryForObject("""
                 SELECT COUNT(id) FROM tb_seckill_order
                 WHERE id=5001 AND user_id=15 AND activity_id=105 AND product_id=105
-                  AND amount=9900 AND status=1 AND expire_time > create_time
+                  AND amount=9900 AND status=1
+                  AND TIMESTAMPDIFF(SECOND, create_time, expire_time) = 1200
                 """, Integer.class)).isEqualTo(1);
     }
 
