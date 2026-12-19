@@ -2,8 +2,8 @@ package com.seckill;
 
 import com.seckill.dto.internal.FailedOrder;
 import com.seckill.job.ReconciliationJob;
-import com.seckill.mq.message.SeckillOrderMessage;
-import com.seckill.redis.CompensationScript;
+import com.seckill.mq.message.OrderCreateMessage;
+import com.seckill.redis.OrderCompensationRedis;
 import com.seckill.redis.RedisKeys;
 import com.seckill.service.OrderReconciliationService;
 import org.junit.jupiter.api.Test;
@@ -38,7 +38,7 @@ class ReconciliationTest {
     @Autowired ReconciliationJob job;
     @Autowired RedissonClient redisson;
     @Autowired StringRedisTemplate redis;
-    @Autowired CompensationScript compensation;
+    @Autowired OrderCompensationRedis compensation;
     @MockitoBean OrderReconciliationService reconciliation;
 
     @Test
@@ -72,7 +72,7 @@ class ReconciliationTest {
             assertThat(values.get(0)).hasSize(500);
             assertThat(values.get(1)).hasSize(1);
             assertThat(values.stream().flatMap(Set::stream).map(FailedOrder::order)
-                    .map(SeckillOrderMessage::orderId).toList())
+                    .map(OrderCreateMessage::orderId).toList())
                     .doesNotHaveDuplicates().hasSize(501);
             assertThat(redis.opsForZSet().zCard(second)).isEqualTo(202L);
         } finally {
@@ -92,8 +92,8 @@ class ReconciliationTest {
 
     @Test
     void compensationNeverRecreatesMissingKeys() {
-        var record = new FailedOrder(new SeckillOrderMessage(42, 98003, 7), 100);
-        assertThat(compensation.execute(record)).isNotEqualTo(CompensationScript.Result.RESTORED);
+        var record = new FailedOrder(new OrderCreateMessage(42, 98003, 7), 100);
+        assertThat(compensation.execute(record)).isNotEqualTo(OrderCompensationRedis.Result.RESTORED);
         assertThat(redis.hasKey(RedisKeys.activity(98003))).isFalse();
         assertThat(redis.hasKey(RedisKeys.failed(98003))).isFalse();
     }
@@ -101,7 +101,7 @@ class ReconciliationTest {
     @Test
     void clearsOnlyTheScannedVersion() {
         String key = RedisKeys.failed(98004);
-        var order = new SeckillOrderMessage(42, 98004, 7);
+        var order = new OrderCreateMessage(42, 98004, 7);
         assertThat(redis.hasKey(key)).isFalse();
         try {
             redis.opsForZSet().add(key, "7:42", 200);

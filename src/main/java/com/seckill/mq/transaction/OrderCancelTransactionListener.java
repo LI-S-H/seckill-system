@@ -1,4 +1,4 @@
-package com.seckill.mq.producer;
+package com.seckill.mq.transaction;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.seckill.entity.SeckillOrder;

@@ -31,10 +31,4 @@ public class SeckillOrderHandler {
     public ResponseEntity<Result> invalidArgument() {
         return ResponseEntity.badRequest().body(Result.fail("订单请求参数错误"));
     }
-
-    /** 未完成的 TODO 路径必须明确失败，不能返回成功或静默通过。 */
-    @ExceptionHandler(UnsupportedOperationException.class)
-    public ResponseEntity<Result> notImplemented() {
-        return ResponseEntity.status(503).body(Result.fail("订单生命周期功能暂不可用"));
-    }
 }

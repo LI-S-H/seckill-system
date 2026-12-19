@@ -1,6 +1,6 @@
 package com.seckill;
 
-import com.seckill.mq.message.SeckillOrderMessage;
+import com.seckill.mq.message.OrderCreateMessage;
 import com.seckill.mapper.ActivityMapper;
 import com.seckill.mapper.SeckillOrderMapper;
 import com.seckill.redis.RedisIdWorker;
@@ -43,7 +43,7 @@ class OrderQueryTest {
                 INSERT INTO tb_seckill_order(id, user_id, activity_id, product_id, amount, status, expire_time)
                 VALUES (?, 80101, 7001, 123, 9900, 4, NOW())
                 """, id);
-        assertThat(orders.findIdentity(id)).contains(new SeckillOrderMessage(id, 7001, 80101));
+        assertThat(orders.findIdentity(id)).contains(new OrderCreateMessage(id, 7001, 80101));
     }
     @Autowired ObjectMapper json;
 
@@ -64,9 +64,9 @@ class OrderQueryTest {
                 VALUES (123, '测试活动', 9900, 100, 0, NOW(), DATE_ADD(NOW(), INTERVAL 1 HOUR), 1)
                 """);
         long activityId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
-        var message = new SeckillOrderMessage(id, activityId, 80101L);
+        var message = new OrderCreateMessage(id, activityId, 80101L);
         assertThat(json.valueToTree(message).size()).isEqualTo(3);
-        assertThat(json.readValue(json.writeValueAsString(message), SeckillOrderMessage.class)).isEqualTo(message);
+        assertThat(json.readValue(json.writeValueAsString(message), OrderCreateMessage.class)).isEqualTo(message);
         var terms = activities.findOrderTerms(message.activityId());
         assertThat(terms.productId()).isEqualTo(123);
         assertThat(terms.seckillPrice()).isEqualTo(9900);

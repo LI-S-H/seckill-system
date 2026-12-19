@@ -4,12 +4,12 @@ import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 
 /** 入口生成的订单号、抢购场次编号和已认证用户编号。重试必须复用原订单号。 */
-public record SeckillOrderMessage(
+public record OrderCreateMessage(
         @JsonSerialize(using = ToStringSerializer.class)
         long orderId,
         long activityId,
         long userId) {
-    public SeckillOrderMessage {
+    public OrderCreateMessage {
         if (orderId <= 0 || activityId <= 0 || userId <= 0) {
             throw new IllegalArgumentException("订单、活动和用户编号必须为正数");
         }
@@ -29,7 +29,7 @@ public record SeckillOrderMessage(
      * @param member Redis ZSet 中的原始成员
      * @return 还原后的订单消息
      */
-    public static SeckillOrderMessage parse(long activityId, String member) {
+    public static OrderCreateMessage parse(long activityId, String member) {
         int split = member.indexOf(':');
         if (split <= 0) {
             throw new IllegalArgumentException("订单成员缺少用户或分隔符");
@@ -39,6 +39,6 @@ public record SeckillOrderMessage(
         if (!member.equals(userId + ":" + orderId)) {
             throw new IllegalArgumentException("订单成员格式不规范");
         }
-        return new SeckillOrderMessage(orderId, activityId, userId);
+        return new OrderCreateMessage(orderId, activityId, userId);
     }
 }

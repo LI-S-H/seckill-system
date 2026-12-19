@@ -1,6 +1,5 @@
 package com.seckill.mq.producer;
 
-import com.seckill.config.OrderProperties;
 import com.seckill.entity.SeckillOrder;
 import com.seckill.enums.OrderStatus;
 import com.seckill.mapper.SeckillOrderMapper;
@@ -28,7 +27,6 @@ import org.springframework.stereotype.Component;
 public class OrderTimeoutProducer {
     private final RocketMQTemplate rocketMQTemplate;
     private final SeckillOrderMapper orders;
-    private final OrderProperties properties;
 
     @Value("${seckill.mq.timeout-topic}")
     private String topic;

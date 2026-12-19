@@ -6,12 +6,12 @@ import com.seckill.entity.SeckillOrder;
 import com.seckill.enums.OrderCancelReason;
 import com.seckill.mapper.ActivityMapper;
 import com.seckill.mapper.SeckillOrderMapper;
-import com.seckill.mq.consumer.OrderConsumer;
+import com.seckill.mq.consumer.OrderCreateConsumer;
 import com.seckill.mq.consumer.OrderReleaseConsumer;
 import com.seckill.mq.message.OrderCancelMessage;
 import com.seckill.mq.message.OrderTimeoutMessage;
-import com.seckill.mq.message.SeckillOrderMessage;
-import com.seckill.mq.producer.OrderCancelTransactionListener;
+import com.seckill.mq.message.OrderCreateMessage;
+import com.seckill.mq.transaction.OrderCancelTransactionListener;
 import com.seckill.mq.producer.OrderTimeoutProducer;
 import com.seckill.redis.OrderReleaseRedis;
 import com.seckill.service.OrderTransactionService;
@@ -39,7 +39,7 @@ class OrderLifecycleFixTest {
     @ValueSource(ints = {0, 15, 19})
     void submitsEvenWhenLevelNeedsFallback(int level) {
         var mq = mock(RocketMQTemplate.class);
-        var producer = new OrderTimeoutProducer(mq, orders, mock(OrderProperties.class));
+        var producer = new OrderTimeoutProducer(mq, orders);
         ReflectionTestUtils.setField(producer, "topic", "test");
         ReflectionTestUtils.setField(producer, "delayLevel", level);
         var order = new SeckillOrder();
@@ -55,9 +55,9 @@ class OrderLifecycleFixTest {
         var producer = mock(OrderTimeoutProducer.class);
         factory.registerSingleton("reminder", producer);
         var tx = mock(OrderTransactionService.class);
-        var consumer = new OrderConsumer(tx, orders, factory.getBeanProvider(OrderTimeoutProducer.class));
+        var consumer = new OrderCreateConsumer(tx, orders, factory.getBeanProvider(OrderTimeoutProducer.class));
         doThrow(new IllegalStateException("提醒异常")).when(producer).send(any());
-        var message = new SeckillOrderMessage(101, 22, 33);
+        var message = new OrderCreateMessage(101, 22, 33);
         consumer.onMessage(message);
         verify(tx).createOrder(message);
         verify(producer).send(any());

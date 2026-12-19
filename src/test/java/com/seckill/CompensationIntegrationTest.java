@@ -5,10 +5,10 @@ import com.seckill.enums.OrderStatus;
 import com.seckill.job.ReconciliationJob;
 import com.seckill.mapper.ActivityMapper;
 import com.seckill.mapper.SeckillOrderMapper;
-import com.seckill.mq.consumer.OrderConsumer;
-import com.seckill.mq.message.SeckillOrderMessage;
+import com.seckill.mq.consumer.OrderCreateConsumer;
+import com.seckill.mq.message.OrderCreateMessage;
 import com.seckill.mq.producer.OrderTimeoutProducer;
-import com.seckill.redis.CompensationScript;
+import com.seckill.redis.OrderCompensationRedis;
 import com.seckill.redis.RedisKeys;
 import com.seckill.service.OrderReconciliationService;
 import com.seckill.service.OrderTransactionService;
@@ -52,16 +52,16 @@ class CompensationIntegrationTest {
     @Autowired OrderTransactionService transactions;
     @Autowired ReconciliationJob job;
     @Autowired OrderReconciliationService reconciliation;
-    @Autowired CompensationScript script;
+    @Autowired OrderCompensationRedis script;
     @Autowired ObjectProvider<OrderTimeoutProducer> timeoutProducers;
 
     private final long id = ThreadLocalRandom.current().nextLong(1000000, 1000000000);
     private final long orderId = 918000000000000000L + id;
-    private final FailedOrder failed = new FailedOrder(new SeckillOrderMessage(orderId, id, 7), 100);
+    private final FailedOrder failed = new FailedOrder(new OrderCreateMessage(orderId, id, 7), 100);
     private final String activity = RedisKeys.activity(id);
     private final String buyers = RedisKeys.buyers(id);
     private final String queue = RedisKeys.failed(id);
-    private OrderConsumer consumer;
+    private OrderCreateConsumer consumer;
 
     @BeforeEach
     void prepareReservation() {
@@ -86,14 +86,14 @@ class CompensationIntegrationTest {
         redis.opsForHash().put(activity, "stock", "1");
         redis.opsForHash().put(buyers, "7", Long.toString(orderId));
         redis.opsForZSet().add(queue, failed.member(), 100);
-        consumer = new OrderConsumer(transactions, orders, timeoutProducers);
+        consumer = new OrderCreateConsumer(transactions, orders, timeoutProducers);
     }
 
     @Test
     void lateDeliveryAndDuplicateCompensationDoNotChangeRestoredStock() {
         assertThat(job.runOnce()).isTrue();
         consumer.onMessage(failed.order());
-        assertThat(script.execute(failed)).isEqualTo(CompensationScript.Result.SKIPPED);
+        assertThat(script.execute(failed)).isEqualTo(OrderCompensationRedis.Result.SKIPPED);
         assertState(OrderStatus.FAILED);
     }
 
@@ -152,10 +152,10 @@ class CompensationIntegrationTest {
     @Test
     void changedScoreAndNewBuyerOrderBlockStaleCompensation() {
         redis.opsForZSet().add(queue, failed.member(), 200);
-        assertThat(script.execute(failed)).isEqualTo(CompensationScript.Result.SKIPPED);
+        assertThat(script.execute(failed)).isEqualTo(OrderCompensationRedis.Result.SKIPPED);
         String next = Long.toString(orderId + 1);
         redis.opsForHash().put(buyers, "7", next);
-        assertThat(script.execute(new FailedOrder(failed.order(), 200))).isEqualTo(CompensationScript.Result.REVIEW);
+        assertThat(script.execute(new FailedOrder(failed.order(), 200))).isEqualTo(OrderCompensationRedis.Result.REVIEW);
         assertThat(redis.opsForHash().get(activity, "stock")).isEqualTo("1");
         assertThat(redis.opsForHash().get(buyers, "7")).isEqualTo(next);
         assertThat(redis.opsForZSet().score(queue, failed.member())).isEqualTo(200d);

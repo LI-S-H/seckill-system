@@ -1,8 +1,8 @@
 package com.seckill.job;
 
 import com.seckill.config.SeckillProperties;
-import com.seckill.mq.message.SeckillOrderMessage;
-import com.seckill.mq.producer.OrderProducer;
+import com.seckill.mq.message.OrderCreateMessage;
+import com.seckill.mq.producer.OrderCreateProducer;
 import com.seckill.redis.PendingOrderRedis;
 import com.seckill.redis.RedisIdWorker;
 import com.seckill.redis.RedisKeys;
@@ -25,7 +25,7 @@ import org.springframework.stereotype.Component;
 public class PendingRetryJob {
     private final StringRedisTemplate redis;
     private final PendingOrderRedis pendingRedis;
-    private final OrderProducer producer;
+    private final OrderCreateProducer producer;
     private final SeckillProperties properties;
 
     /** 上一轮结束后再计时。ZSCAN 只遍历活动索引，重复返回的活动由 Lua 领取条件保护。 */
@@ -57,7 +57,7 @@ public class PendingRetryJob {
         for (String member : batch.members()) {
             try {
                 // 1. 解析原始订单，成员格式由消息类型统一校验。
-                var order = SeckillOrderMessage.parse(activityId, member);
+                var order = OrderCreateMessage.parse(activityId, member);
                 // 2. 从订单号高 32 位还原生成时间，统一为毫秒后计算订单年龄。
                 long ageMillis = batch.nowMillis() - RedisIdWorker.latestCreatedMillis(order.orderId());
                 // 3. 超过补投窗口转入异常集合，禁止直接恢复库存。

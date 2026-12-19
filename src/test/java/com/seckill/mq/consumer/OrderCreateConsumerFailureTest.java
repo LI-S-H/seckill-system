@@ -1,6 +1,6 @@
 package com.seckill.mq.consumer;
 
-import com.seckill.mq.message.SeckillOrderMessage;
+import com.seckill.mq.message.OrderCreateMessage;
 import com.seckill.mq.producer.OrderTimeoutProducer;
 import com.seckill.mapper.SeckillOrderMapper;
 import com.seckill.service.OrderTransactionService;
@@ -13,13 +13,13 @@ import org.springframework.dao.DuplicateKeyException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.*;
 
-class OrderConsumerFailureTest {
+class OrderCreateConsumerFailureTest {
     private final OrderTransactionService transactions = mock(OrderTransactionService.class);
     private final SeckillOrderMapper orders = mock(SeckillOrderMapper.class);
     private final ObjectProvider<OrderTimeoutProducer> timeoutProducers =
             new DefaultListableBeanFactory().getBeanProvider(OrderTimeoutProducer.class);
-    private final OrderConsumer consumer = new OrderConsumer(transactions, orders, timeoutProducers);
-    private final SeckillOrderMessage message = new SeckillOrderMessage(7701, 707, 1);
+    private final OrderCreateConsumer consumer = new OrderCreateConsumer(transactions, orders, timeoutProducers);
+    private final OrderCreateMessage message = new OrderCreateMessage(7701, 707, 1);
 
     @Test
     void successDoesNotPrecheckOrders() {

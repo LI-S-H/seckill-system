@@ -1,8 +1,8 @@
 package com.seckill.mq.producer;
 
-import com.seckill.mq.message.SeckillOrderMessage;
+import com.seckill.mq.message.OrderCreateMessage;
 import com.seckill.redis.PendingOrderRedis;
-import com.seckill.redis.ReservationScript;
+import com.seckill.redis.OrderReservationRedis;
 import com.seckill.service.SeckillService;
 import com.seckill.redis.RedisIdWorker;
 import org.apache.rocketmq.client.producer.SendCallback;
@@ -27,11 +27,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(OutputCaptureExtension.class)
-class OrderProducerCallbackTest {
+class OrderCreateProducerCallbackTest {
     private final RocketMQTemplate mq = mock(RocketMQTemplate.class);
     private final PendingOrderRedis pending = mock(PendingOrderRedis.class);
-    private final OrderProducer producer = new OrderProducer(mq, pending);
-    private final SeckillOrderMessage order = new SeckillOrderMessage(91, 1, 2);
+    private final OrderCreateProducer producer = new OrderCreateProducer(mq, pending);
+    private final OrderCreateMessage order = new OrderCreateMessage(91, 1, 2);
 
     @BeforeEach
     void configureTopic() {
@@ -94,8 +94,8 @@ class OrderProducerCallbackTest {
         var beans = new DefaultListableBeanFactory();
         beans.registerSingleton("producer", producer);
         var ids = mock(RedisIdWorker.class);
-        var script = mock(ReservationScript.class);
-        var service = new SeckillService(ids, script, beans.getBeanProvider(OrderProducer.class));
+        var script = mock(OrderReservationRedis.class);
+        var service = new SeckillService(ids, script, beans.getBeanProvider(OrderCreateProducer.class));
         when(ids.nextId("order")).thenReturn(91L, 92L);
         doReturn(List.of(0L, "91")).when(script).execute(1, 2, 91);
         doReturn(List.of(4L, "91")).when(script).execute(1, 2, 92);

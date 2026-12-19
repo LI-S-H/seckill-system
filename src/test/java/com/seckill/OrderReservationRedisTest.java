@@ -1,7 +1,7 @@
 package com.seckill;
 
 import com.seckill.redis.RedisKeys;
-import com.seckill.redis.ReservationScript;
+import com.seckill.redis.OrderReservationRedis;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -11,8 +11,8 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest
-class ReservationScriptTest {
-    @Autowired ReservationScript script;
+class OrderReservationRedisTest {
+    @Autowired OrderReservationRedis script;
 
     @Test
     void groupsKeysByActivityInLuaOrder() {

@@ -1,7 +1,7 @@
 package com.seckill;
 
 import com.seckill.redis.RedisKeys;
-import com.seckill.redis.ReservationScript;
+import com.seckill.redis.OrderReservationRedis;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -26,7 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @SpringBootTest
 @EnabledIfEnvironmentVariable(named = "SECKILL_ORDER_TEST", matches = "true")
 class ReservationConcurrencyTest {
-    @Autowired ReservationScript script;
+    @Autowired OrderReservationRedis script;
     @Autowired StringRedisTemplate redis;
 
     @Test

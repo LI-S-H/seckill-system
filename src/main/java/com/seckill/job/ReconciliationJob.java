@@ -2,7 +2,7 @@ package com.seckill.job;
 
 import com.seckill.config.ReconciliationConfig;
 import com.seckill.dto.internal.FailedOrder;
-import com.seckill.mq.message.SeckillOrderMessage;
+import com.seckill.mq.message.OrderCreateMessage;
 import com.seckill.redis.RedisKeys;
 import com.seckill.service.OrderReconciliationService;
 import lombok.RequiredArgsConstructor;
@@ -80,7 +80,7 @@ public class ReconciliationJob {
                         throw new IllegalArgumentException("异常记录分值无效");
                     }
                     // 1. 解析异常订单，成员格式由消息类型统一校验。
-                    var order = SeckillOrderMessage.parse(activityId, record.getValue());
+                    var order = OrderCreateMessage.parse(activityId, record.getValue());
                     batch.add(new FailedOrder(order, score.longValue()));
                 } catch (IllegalArgumentException e) {
                     log.warn("活动 {} 异常成员 {} 无法解析，保留记录", activityId, record.getValue(), e);

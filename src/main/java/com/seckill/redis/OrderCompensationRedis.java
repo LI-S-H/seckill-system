@@ -12,7 +12,7 @@ import java.util.List;
 /** 异常订单库存补偿与已确认订单清理的 Lua 封装。 */
 @Component
 @RequiredArgsConstructor
-public class CompensationScript {
+public class OrderCompensationRedis {
     private static final DefaultRedisScript<Long> SCRIPT = script("lua/compensate.lua");
     private static final DefaultRedisScript<Long> CLEAR = script("lua/clear_failed.lua");
     private final StringRedisTemplate redis;

@@ -1,7 +1,7 @@
 package com.seckill.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
-import com.seckill.mq.message.SeckillOrderMessage;
+import com.seckill.mq.message.OrderCreateMessage;
 import com.seckill.entity.SeckillOrder;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -19,7 +19,7 @@ public interface SeckillOrderMapper extends BaseMapper<SeckillOrder> {
      * @return 数据库中该订单的三个身份字段，查不到时返回空
      */
     @Select("SELECT id AS orderId, activity_id AS activityId, user_id AS userId FROM tb_seckill_order WHERE id = #{orderId}")
-    Optional<SeckillOrderMessage> findIdentity(long orderId);
+    Optional<OrderCreateMessage> findIdentity(long orderId);
 
     /** 批量核对非空订单号集合，仅返回身份和状态。未落库的订单不出现在结果中。 */
     @Select("""

@@ -5,8 +5,8 @@ import com.seckill.entity.SeckillActivity;
 import com.seckill.entity.SeckillOrder;
 import com.seckill.mapper.ActivityMapper;
 import com.seckill.mapper.SeckillOrderMapper;
-import com.seckill.mq.message.SeckillOrderMessage;
-import com.seckill.redis.CompensationScript;
+import com.seckill.mq.message.OrderCreateMessage;
+import com.seckill.redis.OrderCompensationRedis;
 import com.seckill.service.OrderReconciliationService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -24,9 +24,9 @@ import static org.mockito.Mockito.*;
 class OrderReconciliationServiceTest {
     private final SeckillOrderMapper orders = mock(SeckillOrderMapper.class);
     private final ActivityMapper activities = mock(ActivityMapper.class);
-    private final CompensationScript script = mock(CompensationScript.class);
+    private final OrderCompensationRedis script = mock(OrderCompensationRedis.class);
     private final OrderReconciliationService service = new OrderReconciliationService(orders, activities, script);
-    private final FailedOrder failed = new FailedOrder(new SeckillOrderMessage(900001, 1001, 2001), 100);
+    private final FailedOrder failed = new FailedOrder(new OrderCreateMessage(900001, 1001, 2001), 100);
 
     private SeckillOrder existing(int status) {
         var order = new SeckillOrder();
@@ -94,10 +94,10 @@ class OrderReconciliationServiceTest {
 
     @Test
     void batchQueriesOnceAndContinuesAfterOneOrderFails() {
-        var second = new FailedOrder(new SeckillOrderMessage(900002, 1002, 2002), 100);
+        var second = new FailedOrder(new OrderCreateMessage(900002, 1002, 2002), 100);
         when(orders.findForReconciliation(anySet())).thenReturn(List.of(existing(5)));
         when(activities.selectByIds(Set.of(1002L))).thenReturn(List.of());
-        when(script.execute(failed)).thenReturn(CompensationScript.Result.RESTORED);
+        when(script.execute(failed)).thenReturn(OrderCompensationRedis.Result.RESTORED);
 
         assertThatCode(() -> service.reconcileBatch(Set.of(failed, second))).doesNotThrowAnyException();
 
@@ -110,7 +110,7 @@ class OrderReconciliationServiceTest {
 
     @Test
     void batchSkipsDuplicateOrderIdsAndKeepsRecords() {
-        var repeated = new FailedOrder(new SeckillOrderMessage(900001, 1001, 2001), 200);
+        var repeated = new FailedOrder(new OrderCreateMessage(900001, 1001, 2001), 200);
         when(orders.findForReconciliation(Set.of(900001L))).thenReturn(List.of());
 
         assertThatCode(() -> service.reconcileBatch(Set.of(failed, repeated))).doesNotThrowAnyException();

@@ -6,8 +6,8 @@ import com.seckill.entity.SeckillOrder;
 import com.seckill.enums.OrderStatus;
 import com.seckill.mapper.ActivityMapper;
 import com.seckill.mapper.SeckillOrderMapper;
-import com.seckill.mq.message.SeckillOrderMessage;
-import com.seckill.redis.CompensationScript;
+import com.seckill.mq.message.OrderCreateMessage;
+import com.seckill.redis.OrderCompensationRedis;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
@@ -30,7 +30,7 @@ import java.util.stream.Collectors;
 public class OrderReconciliationService {
     private final SeckillOrderMapper orders;
     private final ActivityMapper activities;
-    private final CompensationScript compensation;
+    private final OrderCompensationRedis compensation;
 
     /**
      * 每批查询一次订单，仅缺单时批量加载活动。单笔处理失败不影响其他订单；调用方负责持有锁和扫描批次。
@@ -62,7 +62,7 @@ public class OrderReconciliationService {
         Set<Long> missingActivities = batch.stream()
                 .map(FailedOrder::order)
                 .filter(order -> !conflicts.contains(order.orderId()) && !byId.containsKey(order.orderId()))
-                .map(SeckillOrderMessage::activityId)
+                .map(OrderCreateMessage::activityId)
                 .collect(Collectors.toSet());
         Map<Long, SeckillActivity> byActivity = Map.of();
         if (!missingActivities.isEmpty()) {
@@ -131,7 +131,7 @@ public class OrderReconciliationService {
             }
             case FAILED -> {
                 var result = compensation.execute(failed);
-                if (result == CompensationScript.Result.REVIEW) {
+                if (result == OrderCompensationRedis.Result.REVIEW) {
                     log.error("订单 {} 补偿需人工核对，保留异常记录", message.orderId());
                 } else {
                     log.info("订单 {} 补偿结果 {}", message.orderId(), result);
@@ -141,7 +141,7 @@ public class OrderReconciliationService {
     }
 
     /** 按活动商品、秒杀价和结束时间补建创建失败的订单记录。 */
-    private SeckillOrder buildFailedOrder(SeckillOrderMessage message, SeckillActivity activity, LocalDateTime now) {
+    private SeckillOrder buildFailedOrder(OrderCreateMessage message, SeckillActivity activity, LocalDateTime now) {
         SeckillOrder order = new SeckillOrder();
         order.setId(message.orderId());
         order.setUserId(message.userId());

@@ -12,7 +12,7 @@ import java.util.List;
 /** 封装预扣脚本资源、键顺序和字符串序列化。业务结果由 SeckillService 判断。 */
 @Component
 @RequiredArgsConstructor
-public class ReservationScript {
+public class OrderReservationRedis {
     private static final DefaultRedisScript<List> SCRIPT = new DefaultRedisScript<>();
 
     static {

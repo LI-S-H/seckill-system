@@ -1,8 +1,8 @@
 package com.seckill;
 
 import com.seckill.config.SeckillProperties;
-import com.seckill.mq.message.SeckillOrderMessage;
-import com.seckill.mq.producer.OrderProducer;
+import com.seckill.mq.message.OrderCreateMessage;
+import com.seckill.mq.producer.OrderCreateProducer;
 import com.seckill.job.PendingRetryJob;
 import com.seckill.redis.PendingOrderRedis;
 import com.seckill.redis.PendingOrderRedis.Batch;
@@ -28,14 +28,14 @@ import static org.mockito.Mockito.*;
 class PendingRetryJobTest {
     private static final long ORDER_ID = (10_000L << 32) | 123L;
     private static final long CREATED = RedisIdWorker.latestCreatedMillis(ORDER_ID);
-    private static final SeckillOrderMessage ORDER = new SeckillOrderMessage(ORDER_ID, 42, 7);
+    private static final OrderCreateMessage ORDER = new OrderCreateMessage(ORDER_ID, 42, 7);
     private static final String MEMBER = "7:" + ORDER_ID;
 
     @Mock StringRedisTemplate redis;
     @Mock ZSetOperations<String, String> activities;
     @Mock Cursor<TypedTuple<String>> cursor;
     @Mock PendingOrderRedis scripts;
-    @Mock OrderProducer producer;
+    @Mock OrderCreateProducer producer;
     private PendingRetryJob job;
 
     @BeforeEach
@@ -84,7 +84,7 @@ class PendingRetryJobTest {
         job.run();
 
         verify(scripts).moveToFailed(ORDER, batch);
-        verify(producer).send(new SeckillOrderMessage(recentId, 42, 8));
+        verify(producer).send(new OrderCreateMessage(recentId, 42, 8));
         verifyNoMoreInteractions(producer);
     }
 }

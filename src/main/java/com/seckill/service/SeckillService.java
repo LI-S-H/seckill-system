@@ -1,10 +1,10 @@
 package com.seckill.service;
 
 import com.seckill.enums.SeckillResultCode;
-import com.seckill.mq.message.SeckillOrderMessage;
-import com.seckill.mq.producer.OrderProducer;
+import com.seckill.mq.message.OrderCreateMessage;
+import com.seckill.mq.producer.OrderCreateProducer;
 import com.seckill.redis.RedisIdWorker;
-import com.seckill.redis.ReservationScript;
+import com.seckill.redis.OrderReservationRedis;
 import org.springframework.beans.factory.ObjectProvider;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -19,9 +19,9 @@ import java.util.List;
 @RequiredArgsConstructor
 public class SeckillService {
     private final RedisIdWorker ids;
-    private final ReservationScript script;
+    private final OrderReservationRedis script;
     // 默认环境只测试预扣，cloud 环境才注册生产者。
-    private final ObjectProvider<OrderProducer> producers;
+    private final ObjectProvider<OrderCreateProducer> producers;
 
     /** orderId 保持十进制字符串。PROCESSING 只代表请求已受理，不能据此发起支付。 */
     public record Receipt(String orderId, String status) {
@@ -56,11 +56,11 @@ public class SeckillService {
                 if (result.size() < 2 || !(result.get(1) instanceof String orderNo) || orderNo.isBlank()) {
                     throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "预扣结果缺少订单号");
                 }
-                // 使用校验后的原订单号、activityId、userId 构建 SeckillOrderMessage。
+                // 使用校验后的原订单号、activityId、userId 构建 OrderCreateMessage。
                 // DUPLICATE 直接返回原凭证，不能投递，也不能用本次生成的新编号替换原编号。
                 if (status == SeckillResultCode.SUCCESS) {
                     producers.ifAvailable(producer -> producer.send(
-                            new SeckillOrderMessage(Long.parseLong(orderNo), activityId, userId)));
+                            new OrderCreateMessage(Long.parseLong(orderNo), activityId, userId)));
                 }
                 yield new Receipt(orderNo, "PROCESSING");
             }

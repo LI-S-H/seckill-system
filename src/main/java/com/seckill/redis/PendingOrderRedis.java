@@ -1,7 +1,7 @@
 package com.seckill.redis;
 
 import com.seckill.config.SeckillProperties;
-import com.seckill.mq.message.SeckillOrderMessage;
+import com.seckill.mq.message.OrderCreateMessage;
 import lombok.RequiredArgsConstructor;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -53,12 +53,12 @@ public class PendingOrderRedis {
     }
 
     /** 仅在 Broker 确认 SEND_OK 后移除原订单的待投递记录，重复确认时成员可以已不存在。 */
-    public void remove(SeckillOrderMessage order) {
+    public void remove(OrderCreateMessage order) {
         redis.opsForZSet().remove(RedisKeys.pending(order.activityId()), order.member());
     }
 
     /** 按原订单和本批领取分值做条件转移，返回是否由本次转入异常集合。 */
-    public boolean moveToFailed(SeckillOrderMessage order, Batch batch) {
+    public boolean moveToFailed(OrderCreateMessage order, Batch batch) {
         long id = order.activityId();
         Long result = redis.execute(MOVE, List.of(RedisKeys.pending(id), RedisKeys.failed(id)),
                 order.member(), Long.toString(batch.retryAtMillis()),

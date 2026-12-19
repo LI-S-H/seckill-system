@@ -9,7 +9,7 @@ import com.seckill.exception.StockInsufficientException;
 import com.seckill.mapper.ActivityMapper;
 import com.seckill.mapper.SeckillOrderMapper;
 import com.seckill.mq.message.OrderCancelMessage;
-import com.seckill.mq.message.SeckillOrderMessage;
+import com.seckill.mq.message.OrderCreateMessage;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,7 +25,7 @@ public class OrderTransactionService {
 
     /** 使用消息中的原订单号创建订单。插单与扣减库存必须同事务提交或回滚。 */
     @Transactional(rollbackFor = Exception.class)
-    public void createOrder(SeckillOrderMessage message) {
+    public void createOrder(OrderCreateMessage message) {
         // 1. 获取活动详情，编号和单件秒杀价。
         OrderTerms terms = activityMapper.findOrderTerms(message.activityId());
         if (terms == null) {

@@ -98,18 +98,11 @@ class OrderLifecycleControllerTest {
     }
 
     @Test
-    void unimplementedTodoReturns503AndNeverSuccess() throws Exception {
-        when(orders.pay(1L, 80101L)).thenThrow(new UnsupportedOperationException("TODO H1"));
-        when(orders.cancel(1L, 80101L, OrderCancelReason.USER))
-                .thenThrow(new UnsupportedOperationException("TODO H2"));
-
-        mvc.perform(post("/orders/1/pay"))
-                .andExpect(status().isServiceUnavailable())
-                .andExpect(jsonPath("$.success").value(false))
-                .andExpect(jsonPath("$.errorMsg").value("订单生命周期功能暂不可用"));
+    void unavailableCancellationReturns503() throws Exception {
+        when(orders.cancel(1L, 80101L, OrderCancelReason.USER)).thenReturn(OrderCancelResult.UNAVAILABLE);
         mvc.perform(post("/orders/1/cancel"))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.success").value(false))
-                .andExpect(jsonPath("$.errorMsg").value("订单生命周期功能暂不可用"));
+                .andExpect(jsonPath("$.errorMsg").value("取消服务暂不可用，请稍后重试"));
     }
 }

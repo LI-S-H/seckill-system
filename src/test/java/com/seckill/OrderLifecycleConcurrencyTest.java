@@ -8,11 +8,11 @@ import com.seckill.mapper.ActivityMapper;
 import com.seckill.mapper.SeckillOrderMapper;
 import com.seckill.mq.consumer.OrderReleaseConsumer;
 import com.seckill.mq.message.OrderCancelMessage;
-import com.seckill.mq.message.SeckillOrderMessage;
+import com.seckill.mq.message.OrderCreateMessage;
 import com.seckill.redis.OrderReleaseRedis;
 import com.seckill.redis.PendingOrderRedis;
 import com.seckill.redis.RedisKeys;
-import com.seckill.redis.ReservationScript;
+import com.seckill.redis.OrderReservationRedis;
 import com.seckill.service.OrderTransactionService;
 import com.seckill.service.SeckillOrderService;
 import org.junit.jupiter.api.BeforeEach;
@@ -50,7 +50,7 @@ class OrderLifecycleConcurrencyTest {
     @Autowired ActivityMapper activities;
     @Autowired OrderReleaseRedis release;
     @Autowired SeckillProperties properties;
-    @Autowired ReservationScript reservation;
+    @Autowired OrderReservationRedis reservation;
     @Autowired PendingOrderRedis pending;
 
     private final long activityId = ThreadLocalRandom.current().nextLong(1000000, 1000000000);
@@ -82,7 +82,7 @@ class OrderLifecycleConcurrencyTest {
     }
 
     private void buy(long id) {
-        var message = new SeckillOrderMessage(id, activityId, 7);
+        var message = new OrderCreateMessage(id, activityId, 7);
         assertThat(reservation.execute(activityId, 7, id)).isEqualTo(List.of(0L, Long.toString(id)));
         pending.remove(message);
         transactions.createOrder(message);

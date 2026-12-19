@@ -9,8 +9,8 @@ import com.seckill.mapper.SeckillOrderMapper;
 import com.seckill.mq.consumer.OrderReleaseConsumer;
 import com.seckill.mq.consumer.OrderTimeoutConsumer;
 import com.seckill.mq.producer.OrderCancelProducer;
-import com.seckill.mq.producer.OrderCancelRocketMQTemplate;
-import com.seckill.mq.producer.OrderCancelTransactionListener;
+import com.seckill.mq.config.OrderCancelRocketMQTemplate;
+import com.seckill.mq.transaction.OrderCancelTransactionListener;
 import com.seckill.mq.producer.OrderTimeoutProducer;
 import com.seckill.redis.OrderReleaseRedis;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -44,8 +44,7 @@ class OrderLifecycleConfigTest {
             .withBean("rocketMQTemplate", RocketMQTemplate.class, () -> mock(RocketMQTemplate.class))
             .withBean(SeckillProperties.class, () -> new SeckillProperties(
                     Duration.ofHours(24), Duration.ofSeconds(5), Duration.ofSeconds(30), 100, 500))
-            .withBean(OrderProperties.class, () -> new OrderProperties(
-                    Duration.ofMinutes(20), Duration.ofSeconds(5)))
+            .withBean(OrderProperties.class, () -> new OrderProperties(Duration.ofMinutes(20)))
             .withUserConfiguration(OrderCancelRocketMQTemplate.class, OrderCancelProducer.class,
                     OrderCancelTransactionListener.class, OrderReleaseConsumer.class,
                     OrderTimeoutConsumer.class, OrderTimeoutProducer.class, OrderTimeoutJob.class,
@@ -142,7 +141,6 @@ class OrderLifecycleConfigTest {
                 .run(ctx -> {
                     var properties = ctx.getBean(OrderProperties.class);
                     assertThat(properties.paymentTimeout()).isEqualTo(Duration.ofMinutes(20));
-                    assertThat(properties.timeoutReminderJitter()).isEqualTo(Duration.ofSeconds(5));
                 });
         new ApplicationContextRunner()
                 .withInitializer(new ConfigDataApplicationContextInitializer())

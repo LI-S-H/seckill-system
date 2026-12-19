@@ -1,6 +1,6 @@
 package com.seckill.mq.consumer;
 
-import com.seckill.mq.message.SeckillOrderMessage;
+import com.seckill.mq.message.OrderCreateMessage;
 import com.seckill.mq.producer.OrderTimeoutProducer;
 import com.seckill.exception.StockInsufficientException;
 import com.seckill.mapper.SeckillOrderMapper;
@@ -25,17 +25,17 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
         "spring.autoconfigure.exclude=org.apache.rocketmq.spring.autoconfigure.RocketMQAutoConfiguration"
 })
 @EnabledIfEnvironmentVariable(named = "SECKILL_ORDER_TEST", matches = "true")
-class OrderConsumerDatabaseTest {
+class OrderCreateConsumerDatabaseTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired OrderTransactionService transactions;
     @Autowired SeckillOrderMapper orders;
     @Autowired ObjectProvider<OrderTimeoutProducer> timeoutProducers;
-    private OrderConsumer consumer;
+    private OrderCreateConsumer consumer;
 
     @BeforeEach
     void setUp() {
         assertThat(jdbc.queryForObject("SELECT DATABASE()", String.class)).isEqualTo("seckill_order_test");
-        consumer = new OrderConsumer(transactions, orders, timeoutProducers);
+        consumer = new OrderCreateConsumer(transactions, orders, timeoutProducers);
     }
 
     private void prepareActivity(long id) {
@@ -57,13 +57,13 @@ class OrderConsumerDatabaseTest {
     @Test
     void replayAfterCommitAndAfterRepurchaseDoesNotDeductAgain() {
         prepareActivity(707);
-        var original = new SeckillOrderMessage(7701, 707, 1);
+        var original = new OrderCreateMessage(7701, 707, 1);
         consumer.onMessage(original);
         consumer.onMessage(original);
         assertState(707, 1, 1);
         // 只模拟资格释放，不模拟另一个业务流程中的库存返还。
         assertThat(jdbc.update("UPDATE tb_seckill_order SET status=4 WHERE id=?", original.orderId())).isOne();
-        consumer.onMessage(new SeckillOrderMessage(7702, 707, 1));
+        consumer.onMessage(new OrderCreateMessage(7702, 707, 1));
         consumer.onMessage(original);
         assertState(707, 0, 2);
     }
@@ -71,10 +71,10 @@ class OrderConsumerDatabaseTest {
     @Test
     void unrelatedPrimaryAndActiveOrderConflictsPropagate() {
         prepareActivity(708);
-        consumer.onMessage(new SeckillOrderMessage(7801, 708, 1));
-        assertThatThrownBy(() -> consumer.onMessage(new SeckillOrderMessage(7802, 708, 1)))
+        consumer.onMessage(new OrderCreateMessage(7801, 708, 1));
+        assertThatThrownBy(() -> consumer.onMessage(new OrderCreateMessage(7802, 708, 1)))
                 .isInstanceOf(DuplicateKeyException.class);
-        assertThatThrownBy(() -> consumer.onMessage(new SeckillOrderMessage(7801, 708, 2)))
+        assertThatThrownBy(() -> consumer.onMessage(new OrderCreateMessage(7801, 708, 2)))
                 .isInstanceOf(DuplicateKeyException.class);
         assertState(708, 1, 1);
     }
@@ -82,9 +82,9 @@ class OrderConsumerDatabaseTest {
     @Test
     void insufficientStockRollsBackInsertAndPropagates() {
         prepareActivity(709);
-        consumer.onMessage(new SeckillOrderMessage(7901, 709, 1));
-        consumer.onMessage(new SeckillOrderMessage(7902, 709, 2));
-        assertThatThrownBy(() -> consumer.onMessage(new SeckillOrderMessage(7903, 709, 3)))
+        consumer.onMessage(new OrderCreateMessage(7901, 709, 1));
+        consumer.onMessage(new OrderCreateMessage(7902, 709, 2));
+        assertThatThrownBy(() -> consumer.onMessage(new OrderCreateMessage(7903, 709, 3)))
                 .isInstanceOf(StockInsufficientException.class);
         assertThat(orders.findIdentity(7903)).isEmpty();
         assertState(709, 0, 2);

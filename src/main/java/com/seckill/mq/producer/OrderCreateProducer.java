@@ -1,6 +1,6 @@
 package com.seckill.mq.producer;
 
-import com.seckill.mq.message.SeckillOrderMessage;
+import com.seckill.mq.message.OrderCreateMessage;
 import com.seckill.redis.PendingOrderRedis;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -19,7 +19,7 @@ import org.springframework.stereotype.Component;
 @Component
 @Profile("cloud")
 @RequiredArgsConstructor
-public class OrderProducer {
+public class OrderCreateProducer {
     private final RocketMQTemplate rocketMQTemplate;
     private final PendingOrderRedis pending;
 
@@ -27,7 +27,7 @@ public class OrderProducer {
     private String topic;
 
     /** 将预扣订单包装为 Spring 消息，业务键使用原始订单号，消息体交给模板转为 JSON。 */
-    static Message<SeckillOrderMessage> buildMessage(SeckillOrderMessage order) {
+    static Message<OrderCreateMessage> buildMessage(OrderCreateMessage order) {
         return MessageBuilder.withPayload(order)
                 .setHeader(RocketMQHeaders.KEYS, Long.toString(order.orderId()))
                 .build();
@@ -37,7 +37,7 @@ public class OrderProducer {
      * 发起首次投递或补投。发送结果不确定时保留待投递记录，禁止直接回补库存。
      * @param order 预扣时生成的原始订单消息，补投不能生成新订单号
      */
-    public void send(SeckillOrderMessage order) {
+    public void send(OrderCreateMessage order) {
         try {
             rocketMQTemplate.asyncSend(topic, buildMessage(order), new SendCallback() {
                 @Override

@@ -1,4 +1,4 @@
-package com.seckill.mq.producer;
+package com.seckill.mq.config;
 
 import org.apache.rocketmq.spring.annotation.ExtRocketMQTemplateConfiguration;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;

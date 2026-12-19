@@ -1,5 +1,6 @@
 package com.seckill.mq.producer;
 
+import com.seckill.mq.config.OrderCancelRocketMQTemplate;
 import com.seckill.mq.message.OrderCancelMessage;
 import lombok.RequiredArgsConstructor;
 import org.apache.rocketmq.client.producer.TransactionSendResult;

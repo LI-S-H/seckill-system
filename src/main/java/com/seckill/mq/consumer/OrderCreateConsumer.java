@@ -1,7 +1,7 @@
 package com.seckill.mq.consumer;
 
 import com.seckill.mq.message.OrderTimeoutMessage;
-import com.seckill.mq.message.SeckillOrderMessage;
+import com.seckill.mq.message.OrderCreateMessage;
 import com.seckill.mq.producer.OrderTimeoutProducer;
 import com.seckill.mapper.SeckillOrderMapper;
 import com.seckill.service.OrderTransactionService;
@@ -24,7 +24,7 @@ import org.springframework.stereotype.Component;
         consumerGroup = "${seckill.mq.consumer-group}",
         maxReconsumeTimes = 3)
 @RequiredArgsConstructor
-public class OrderConsumer implements RocketMQListener<SeckillOrderMessage> {
+public class OrderCreateConsumer implements RocketMQListener<OrderCreateMessage> {
     private final OrderTransactionService transactions;
     private final SeckillOrderMapper orders;
     // 超时提醒生产者默认关闭，必须用 ObjectProvider 可选获取，避免 cloud + consumer-enabled 但未开提醒时启动失败。
@@ -35,7 +35,7 @@ public class OrderConsumer implements RocketMQListener<SeckillOrderMessage> {
      * @param message 入口生成的订单号、活动编号和用户编号，重投时必须保持不变
      */
     @Override
-    public void onMessage(SeckillOrderMessage message) {
+    public void onMessage(OrderCreateMessage message) {
         try {
             transactions.createOrder(message);
         } catch (DuplicateKeyException e) {

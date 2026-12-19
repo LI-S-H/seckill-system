@@ -1,8 +1,8 @@
 package com.seckill;
 
 import com.seckill.config.SeckillProperties;
-import com.seckill.mq.message.SeckillOrderMessage;
-import com.seckill.mq.producer.OrderProducer;
+import com.seckill.mq.message.OrderCreateMessage;
+import com.seckill.mq.producer.OrderCreateProducer;
 import com.seckill.job.PendingRetryJob;
 import com.seckill.redis.PendingOrderRedis;
 import com.seckill.redis.RedisKeys;
@@ -33,11 +33,11 @@ class PendingRetryTest {
 
     @Test
     void preservesLongIdsAndRejectsInvalidMembers() {
-        var parsed = SeckillOrderMessage.parse(42, "123:9223372036854775807");
-        assertThat(parsed).isEqualTo(new SeckillOrderMessage(Long.MAX_VALUE, 42, 123));
+        var parsed = OrderCreateMessage.parse(42, "123:9223372036854775807");
+        assertThat(parsed).isEqualTo(new OrderCreateMessage(Long.MAX_VALUE, 42, 123));
         assertThat(parsed.member()).isEqualTo("123:9223372036854775807");
         for (String member : List.of("1", "1:0", ":2", "1:2:3", "3:xyz", "01:2")) {
-            assertThatThrownBy(() -> SeckillOrderMessage.parse(42, member))
+            assertThatThrownBy(() -> OrderCreateMessage.parse(42, member))
                     .isInstanceOf(IllegalArgumentException.class);
         }
     }
@@ -51,7 +51,7 @@ class PendingRetryTest {
         assertThat(zset.addIfAbsent(RedisKeys.ACTIVITIES, Long.toString(id), end)).isTrue();
         try {
             zset.add(RedisKeys.pending(id), member, end);
-            OrderProducer producer = mock(OrderProducer.class);
+            OrderCreateProducer producer = mock(OrderCreateProducer.class);
             PendingOrderRedis spyScripts = spy(scripts);
             new PendingRetryJob(redis, spyScripts, producer, properties).run();
             verify(spyScripts, atLeastOnce()).claim(id);
@@ -96,7 +96,7 @@ class PendingRetryTest {
         long id = ThreadLocalRandom.current().nextLong(1L << 48, 1L << 50);
         String key = RedisKeys.pending(id);
         String failed = RedisKeys.failed(id);
-        var order = new SeckillOrderMessage(99, id, 8);
+        var order = new OrderCreateMessage(99, id, 8);
         var batch = new PendingOrderRedis.Batch(100, 5100, List.of("8:99"));
         redis.opsForValue().set(key, "invalid", Duration.ofSeconds(30));
         try {
@@ -119,7 +119,7 @@ class PendingRetryTest {
         long id = ThreadLocalRandom.current().nextLong(1L << 48, 1L << 50);
         String key = RedisKeys.pending(id);
         String failed = RedisKeys.failed(id);
-        var order = new SeckillOrderMessage(99, id, 8);
+        var order = new OrderCreateMessage(99, id, 8);
         var batch = new PendingOrderRedis.Batch(100, 5100, List.of("8:99"));
         try {
             assertThat(scripts.moveToFailed(order, batch)).isFalse();
