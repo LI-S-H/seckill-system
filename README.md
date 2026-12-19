@@ -22,7 +22,7 @@
 <a id="overview"></a>
 ## ✨ 项目介绍
 
-用户登录后，提交活动 ID 即可抢购一件商品。系统在 Redis 中校验活动时间、限购和库存，预扣成功后返回订单号。RocketMQ 消费者异步创建订单，用户凭订单号查询结果。**收到 `PROCESSING` 表示抢购请求已受理，订单详情以 MySQL 落库结果为准。**
+用户登录后，提交活动 ID 即可抢购一件商品。系统在 Redis 中校验活动时间、限购和库存，预扣成功后返回订单号。RocketMQ 消费者异步创建订单，用户凭订单号查询、模拟支付或取消订单。**收到 `PROCESSING` 表示抢购请求已受理，订单详情以 MySQL 落库结果为准。**
 
 例如，同一款耳机上午和晚上各参加一场秒杀。商品资料只录入一次，两场活动各自持有一个活动 ID。
 
@@ -44,10 +44,14 @@
 | 活动管理 | 校验商品上架状态、活动价格和起止时间，保存草稿并分配场次库存 | [ActivityService](src/main/java/com/seckill/service/ActivityService.java) |
 | 库存预热 | 首次发布时初始化 Redis 库存，活动结束前从 Redis 读取剩余数量 | [ActivityMapper](src/main/java/com/seckill/mapper/ActivityMapper.java) |
 | 抢购受理 | 从登录会话获取用户 ID，活动期间重复请求返回原订单号 | [SeckillService](src/main/java/com/seckill/service/SeckillService.java) |
-| 消息投递 | 首次预扣成功后异步发送，收到 `SEND_OK` 后清理待投递记录 | [OrderProducer](src/main/java/com/seckill/mq/producer/OrderProducer.java) |
-| 订单消费 | 调用下单事务，遇到唯一键冲突时核对消息身份 | [OrderConsumer](src/main/java/com/seckill/mq/consumer/OrderConsumer.java) |
+| 消息投递 | 首次预扣成功后异步发送，收到 `SEND_OK` 后清理待投递记录 | [OrderCreateProducer](src/main/java/com/seckill/mq/producer/OrderCreateProducer.java) |
+| 订单消费 | 调用下单事务，遇到唯一键冲突时核对消息身份 | [OrderCreateConsumer](src/main/java/com/seckill/mq/consumer/OrderCreateConsumer.java) |
 | 消息补投 | 按活动领取到期订单，超过补投窗口后转入异常集合 | [PendingRetryJob](src/main/java/com/seckill/job/PendingRetryJob.java) |
 | 异常对账 | 批量核对订单，补建失败记录并按原订单号返还预扣库存 | [ReconciliationJob](src/main/java/com/seckill/job/ReconciliationJob.java) |
+| 支付与取消 | 校验订单归属，按数据库时间判断是否允许支付 | [SeckillOrderController](src/main/java/com/seckill/controller/SeckillOrderController.java) |
+| 取消事务 | 取消订单并归还 MySQL 库存，处理 Broker 事务回查 | [OrderCancelTransactionListener](src/main/java/com/seckill/mq/transaction/OrderCancelTransactionListener.java) |
+| 释放购买资格 | 按订单号核对购买标记，防止重复增加库存 | [OrderReleaseConsumer](src/main/java/com/seckill/mq/consumer/OrderReleaseConsumer.java) |
+| 超时关单 | 延迟消息提醒，定时扫描补漏 | [OrderTimeoutJob](src/main/java/com/seckill/job/OrderTimeoutJob.java) |
 | 订单查询 | 按订单号和登录用户查询本人订单 | [SeckillOrderService](src/main/java/com/seckill/service/SeckillOrderService.java) |
 
 <a id="architecture"></a>
@@ -96,7 +100,7 @@ flowchart TD
 
 **订单落库**。[下单事务](src/main/java/com/seckill/service/OrderTransactionService.java) 按活动读取商品和价格，沿用预扣时的抢购资格。即使消费时活动已结束，订单仍可创建。事务先插入订单，再按 `stock > 0` 条件扣减 MySQL 库存。扣减失败时订单一起回滚。
 
-**重复消费**。订单号主键拦截同一订单的重投。联合唯一索引 `(user_id, activity_id, active_flag)` 限制同一用户在同场活动中最多有一笔有效订单。待支付和已支付订单的虚拟列为 1，取消后为 NULL。消费者仅在唯一键冲突后查询原订单，订单号、用户和活动全部一致才确认重复消费。其他冲突和数据库异常交给 RocketMQ 重试，最多重试 3 次。
+**重复消费**。订单号主键拦截同一订单的重投。联合唯一索引 `(user_id, activity_id, active_flag)` 限制同一用户在同场活动中最多有一笔有效订单。待支付和已支付订单的虚拟列为 1，已取消和创建失败订单为 NULL。消费者仅在唯一键冲突后查询原订单，订单号、用户和活动全部一致才确认重复消费。其他冲突和数据库异常交给 RocketMQ 重试，最多重试 3 次。
 
 ### 发送失败后如何恢复
 
@@ -133,6 +137,54 @@ flowchart TD
 
 如果活动还未结束但库存键已缺失，详情接口返回 `503`，避免将初始库存误当作剩余库存。发布中断时可重试切换临时键。如果两个键都丢失，需先核对库存。旧版 String 仅兼容详情展示。
 
+### 支付和取消同时到达时谁生效
+
+`PROCESSING` 是预扣回执。订单表用四个状态记录处理结果。
+
+```mermaid
+flowchart LR
+    R[预扣成功] -->|创建事务提交| U[1 待支付]
+    R -->|对账确认缺单并插入失败记录| F[5 创建失败]
+    U -->|截止前支付| P[2 已支付]
+    U -->|用户取消或到期关单| C[4 已取消]
+```
+
+订单创建时计算支付截止时间，默认有效期 20 分钟。支付要求 `status = 1 AND expire_time > NOW()`，超时取消要求 `status = 1 AND expire_time <= NOW()`。用户主动取消只要求本人订单仍待支付。两条更新竞争同一行，只有一方能改变状态。过期支付会尝试触发取消。
+
+### 取消后何时能再抢
+
+```mermaid
+sequenceDiagram
+    participant A as 订单服务
+    participant B as RocketMQ
+    participant D as MySQL
+    participant R as 释放消费者
+    participant K as Redis
+    A->>B: 发送取消半消息
+    B-->>A: 半消息写入成功
+    A->>D: 同一事务取消订单并恢复一件库存
+    alt 确认提交
+        A->>B: COMMIT
+    else 条件未命中或确认回滚
+        A->>B: ROLLBACK
+    else 提交结果未知
+        A->>B: UNKNOWN
+        B->>A: 回查本地事务
+        A->>D: 核对订单号、用户、活动和状态
+        A-->>B: 返回事务结果
+    end
+    opt 半消息已提交
+        B->>R: 投递取消消息
+        R->>K: Lua 核对购买标记并释放库存
+    end
+```
+
+[取消专用模板](src/main/java/com/seckill/mq/config/OrderCancelRocketMQTemplate.java) 绑定独立的事务生产组。回查时，身份一致且订单已取消才提交消息。确认已支付或创建失败则回滚，仍待支付或数据库暂不可用时返回 `UNKNOWN`。
+
+**取消接口成功后，购买资格可能仍在释放中。** [释放脚本](src/main/resources/lua/cancel_order.lua) 只在购买标记指向本单时恢复一件库存并删除标记。标记已指向新订单时保留新单。标记缺失按重复释放确认并告警，避免重复加库存。若标记因异常丢失，仍需核对库存。
+
+[超时提醒](src/main/java/com/seckill/mq/producer/OrderTimeoutProducer.java) 使用固定延迟等级，默认 15，部署时应核对 Broker 的等级映射。提前到达的提醒不能提前关单。提醒丢失时，扫描任务每轮间隔 30 秒，按 `(expire_time, id)` 升序读取过期未支付订单，每批最多 500 条，每轮最多 20 批。持续失败的早期订单可能占用后续轮次的处理额度。
+
 <a id="start"></a>
 ## 🚀 快速开始
 
@@ -161,7 +213,7 @@ mvn.cmd package
 java -jar target/seckill-system-0.0.1-SNAPSHOT.jar
 ```
 
-**完整下单模式**需要启用 [cloud 配置](src/main/resources/application-cloud.yml) 和消费者开关。只启用 cloud 时，本进程只生产消息。请使用单独的测试 Topic 和消费组，确保 Broker 上已创建对应 Topic。以下示例同时开启补投。旧版本发布的活动需要先核对全局活动登记和待投递记录，任务只扫描已登记的活动。
+**完整下单模式**需要启用 [cloud 配置](src/main/resources/application-cloud.yml) 和消费者开关。只启用 cloud 时，本进程只生产消息。请使用单独的测试 Topic 和消费组，确保 Broker 上已创建对应 Topic。以下示例开启补投、取消、库存释放和两种超时触发方式。三个 Topic 分别用于下单、取消和超时提醒，需提前创建并隔离消费组。旧版本发布的活动需要先核对全局活动登记和待投递记录，任务只扫描已登记的活动。
 
 ```powershell
 $env:ROCKETMQ_NAME_SERVER = Read-Host 'NameServer 地址（主机:端口）'
@@ -169,6 +221,16 @@ $env:SECKILL_ORDER_TOPIC = Read-Host '测试 Topic'
 $env:SECKILL_ORDER_CONSUMER_GROUP = Read-Host '测试消费组'
 $env:SECKILL_ORDER_CONSUMER_ENABLED = 'true'
 $env:SECKILL_RETRY_ENABLED = 'true'
+$env:SECKILL_ORDER_CANCEL_TOPIC = Read-Host '取消 Topic'
+$env:SECKILL_ORDER_CANCEL_PRODUCER_GROUP = Read-Host '取消事务生产组'
+$env:SECKILL_ORDER_RELEASE_CONSUMER_GROUP = Read-Host '释放消费组'
+$env:SECKILL_ORDER_TIMEOUT_TOPIC = Read-Host '超时 Topic'
+$env:SECKILL_ORDER_TIMEOUT_CONSUMER_GROUP = Read-Host '超时消费组'
+$env:SECKILL_ORDER_CANCEL_ENABLED = 'true'
+$env:SECKILL_ORDER_RELEASE_CONSUMER_ENABLED = 'true'
+$env:SECKILL_ORDER_TIMEOUT_CONSUMER_ENABLED = 'true'
+$env:SECKILL_TIMEOUT_REMINDER_ENABLED = 'true'
+$env:SECKILL_TIMEOUT_SCAN_ENABLED = 'true'
 java -jar target/seckill-system-0.0.1-SNAPSHOT.jar --spring.profiles.active=cloud
 ```
 
@@ -257,6 +319,10 @@ $first.orderId -eq $again.orderId
 | GET | `/activities/{id}` | 查询已发布活动的商品、价格、时间和库存 |
 | POST | `/activities/{id}/seckill` | 预扣一件，返回订单号和 `PROCESSING` |
 | GET | `/orders/{orderId}` | 查询本人订单，尚未落库或属于其他用户时返回 `404` |
+| POST | `/orders/{orderId}/pay` | 模拟支付。首次和重复支付分别返回 `PAID`、`ALREADY_PAID` |
+| POST | `/orders/{orderId}/cancel` | 主动取消。首次和重复取消分别返回 `CANCELLED`、`ALREADY_CANCELLED` |
+
+支付和取消成功返回 `200`。订单不存在或不属于本人返回 `404`，状态冲突返回 `409`。取消结果待确认返回 `202`，应继续查询订单。取消服务不可用返回 `503`。
 
 前两个接口允许匿名调用。其余接口需要在 `authorization` 请求头中携带登录令牌。当前开发环境中，所有登录用户均可调用管理接口。
 
@@ -272,7 +338,8 @@ $first.orderId -eq $again.orderId
 | [ReservationConcurrencyTest](src/test/java/com/seckill/ReservationConcurrencyTest.java) | 1000 个用户争抢 100 件，同一用户并发提交 100 次 |
 | [PendingRetryTest](src/test/java/com/seckill/PendingRetryTest.java) | Redis 批量领取、顺延、迟到转移与异常键 |
 | [PendingRetryJobTest](src/test/java/com/seckill/PendingRetryJobTest.java) | 补投截止时刻、并发确认后跳过转移和单条异常隔离 |
-| [OrderConsumerDatabaseTest](src/test/java/com/seckill/mq/consumer/OrderConsumerDatabaseTest.java) | 验证重复消费时的订单数量与库存变化 |
+| [OrderCreateConsumerDatabaseTest](src/test/java/com/seckill/mq/consumer/OrderCreateConsumerDatabaseTest.java) | 验证重复消费时的订单数量与库存变化 |
+| [OrderLifecycleConcurrencyTest](src/test/java/com/seckill/OrderLifecycleConcurrencyTest.java) | 支付与取消竞争、释放后丢失确认、复购后旧消息重放 |
 | [OrderReconciliationServiceTest](src/test/java/com/seckill/OrderReconciliationServiceTest.java) | 插入冲突复查、身份和订单状态校验、批次查询与单笔异常隔离 |
 | [ReconciliationTest](src/test/java/com/seckill/ReconciliationTest.java) | 分布式锁、跨活动批次扫描与异常成员跳过 |
 | [RedisKeysTest](src/test/java/com/seckill/RedisKeysTest.java) | 核对所有 Redis 键名和扫描表达式保持兼容 |
@@ -292,13 +359,22 @@ $first.orderId -eq $again.orderId
 | 模拟确认清理丢失，重新放回同一条待投递记录 | 云端共消费两次，MySQL 仅 1 单，MySQL 与 Redis 库存均从 10 降至 9 |
 | 生产者持续断连 | 约 31 秒后转入异常集合，待投递 0 条，异常 1 条，MySQL 0 单、库存 10，Redis 余量 9，购买标记保留 |
 
-本次验证覆盖生产者连接故障。Broker 宕机、消费死信处理和高并发吞吐量仍需单独验证。
+### 订单生命周期联调
+
+以下记录来自分包前的云端联调。测试将支付有效期缩短至 4 秒，延迟等级设为 2，关闭超时扫描，单独验证消息触发的关单。故障场景在临时副本中注入，耗时仅代表单次观测。
+
+| 场景 | 观测结果 |
+| --- | --- |
+| 主动取消、复购支付、另一订单超时 | 约 5 秒触发超时取消。初始库存 100，最终 MySQL 和 Redis 均为 99，待投递记录清零 |
+| 取消事务提交后返回 UNKNOWN | 约 22 秒后 Broker 回查确认取消，库存恢复 |
+| Lua 释放后、确认消费前抛出异常 | 重投命中标记缺失分支，两端库存均为 100，未重复归还 |
+
+分包后使用隔离 MySQL 和 Redis 运行回归测试，118 项通过，无跳过。云端联调与本地回归分开执行。
 
 <a id="roadmap"></a>
 ## 🧩 后续规划
 
 - **消费死信处理**。核对消费重试耗尽的订单，补齐生产者已收到确认后发生的消费失败。
-- **订单生命周期**。模拟支付和超时取消，验证两者并发时的订单状态、库存恢复和重新购买。
 - **性能验证**。记录抢购吞吐量、P99 延迟、消息积压和订单可查询时间，核对最终库存。
 
 ---
