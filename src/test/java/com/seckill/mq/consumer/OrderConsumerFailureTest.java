@@ -1,9 +1,12 @@
 package com.seckill.mq.consumer;
 
 import com.seckill.mq.message.SeckillOrderMessage;
+import com.seckill.mq.producer.OrderTimeoutProducer;
 import com.seckill.mapper.SeckillOrderMapper;
 import com.seckill.service.OrderTransactionService;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DuplicateKeyException;
 
@@ -13,7 +16,9 @@ import static org.mockito.Mockito.*;
 class OrderConsumerFailureTest {
     private final OrderTransactionService transactions = mock(OrderTransactionService.class);
     private final SeckillOrderMapper orders = mock(SeckillOrderMapper.class);
-    private final OrderConsumer consumer = new OrderConsumer(transactions, orders);
+    private final ObjectProvider<OrderTimeoutProducer> timeoutProducers =
+            new DefaultListableBeanFactory().getBeanProvider(OrderTimeoutProducer.class);
+    private final OrderConsumer consumer = new OrderConsumer(transactions, orders, timeoutProducers);
     private final SeckillOrderMessage message = new SeckillOrderMessage(7701, 707, 1);
 
     @Test

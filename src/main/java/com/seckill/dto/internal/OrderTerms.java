@@ -1,5 +1,7 @@
 package com.seckill.dto.internal;
 
-/** 下单时按活动读取的商品编号和单件秒杀价（分）。 */
-public record OrderTerms(long productId, int seckillPrice) {
+import java.time.LocalDateTime;
+
+/** 商品编号、单件秒杀价（分）和用于计算支付期限的数据库时间。 */
+public record OrderTerms(long productId, int seckillPrice, LocalDateTime databaseTime) {
 }

@@ -10,7 +10,7 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 @Configuration
 @RequiredArgsConstructor
-@EnableConfigurationProperties({LoginProperties.class, SeckillProperties.class})
+@EnableConfigurationProperties({LoginProperties.class, SeckillProperties.class, OrderProperties.class})
 public class WebConfig implements WebMvcConfigurer {
     private final RefreshInterceptor refresh;
     private final LoginInterceptor login;

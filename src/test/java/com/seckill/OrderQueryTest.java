@@ -15,10 +15,12 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest
@@ -89,5 +91,18 @@ class OrderQueryTest {
     void rejectsInvalidOrderId() throws Exception {
         mvc.perform(get("/orders/0").header("authorization", session(80101)))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void payAndCancelRequireLoginAndPositiveOrderId() throws Exception {
+        mvc.perform(post("/orders/1/pay")).andExpect(status().isUnauthorized());
+        mvc.perform(post("/orders/1/cancel")).andExpect(status().isUnauthorized());
+        String token = session(80101);
+        for (String action : List.of("pay", "cancel")) {
+            mvc.perform(post("/orders/0/" + action).header("authorization", token))
+                    .andExpect(status().isBadRequest());
+            mvc.perform(post("/orders/abc/" + action).header("authorization", token))
+                    .andExpect(status().isBadRequest());
+        }
     }
 }

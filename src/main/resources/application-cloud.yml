@@ -7,3 +7,14 @@ seckill:
     consumer-enabled: ${SECKILL_ORDER_CONSUMER_ENABLED:false}
     consumer-group: ${SECKILL_ORDER_CONSUMER_GROUP:seckill-order-consumer-develop}
     order-topic: ${SECKILL_ORDER_TOPIC:seckill-order-create-develop}
+    # 取消事务消息：独立生产组和 Topic，禁止与下单/延迟消息混用。
+    cancel-enabled: ${SECKILL_ORDER_CANCEL_ENABLED:false}
+    cancel-producer-group: ${SECKILL_ORDER_CANCEL_PRODUCER_GROUP:seckill-order-cancel-producer-develop}
+    cancel-topic: ${SECKILL_ORDER_CANCEL_TOPIC:seckill-order-cancel-develop}
+    # 已取消订单的 Redis 库存释放消费者，监听 cancel-topic，使用独立消费组。
+    release-consumer-enabled: ${SECKILL_ORDER_RELEASE_CONSUMER_ENABLED:false}
+    release-consumer-group: ${SECKILL_ORDER_RELEASE_CONSUMER_GROUP:seckill-order-release-consumer-develop}
+    # 超时提醒延迟消息：独立 Topic 和消费组，与取消事务消息分开。
+    timeout-consumer-enabled: ${SECKILL_ORDER_TIMEOUT_CONSUMER_ENABLED:false}
+    timeout-consumer-group: ${SECKILL_ORDER_TIMEOUT_CONSUMER_GROUP:seckill-order-timeout-consumer-develop}
+    timeout-topic: ${SECKILL_ORDER_TIMEOUT_TOPIC:seckill-order-timeout-develop}

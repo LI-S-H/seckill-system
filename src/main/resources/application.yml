@@ -43,3 +43,19 @@ seckill:
   login:
     code-ttl: 60s
     token-ttl: 30m
+  order:
+    # 待支付订单有效期，与 RocketMQ 固定延迟等级 15（默认 20 分钟）保持一致。
+    payment-timeout: 20m
+    # 超时提醒在 expire_time 基础上附加的抖动，需在 0 到 10 秒之间；固定等级模式下不使用。
+    timeout-reminder-jitter: 5s
+    timeout-reminder:
+      # 默认关闭超时提醒生产者，确认 Broker 延迟能力后按环境开启。
+      enabled: ${SECKILL_TIMEOUT_REMINDER_ENABLED:false}
+      # RocketMQ 固定延迟等级：15 对应默认 20 分钟，晚到不延长支付期限。
+      delay-level: ${SECKILL_TIMEOUT_REMINDER_DELAY_LEVEL:15}
+    timeout-scan:
+      # 默认关闭超时扫描兜底，按运行环境显式开启。
+      enabled: ${SECKILL_TIMEOUT_SCAN_ENABLED:false}
+      interval-ms: 30000
+      batch-size: 500
+      max-batches-per-run: 20

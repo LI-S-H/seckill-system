@@ -7,6 +7,7 @@ import com.seckill.mapper.ActivityMapper;
 import com.seckill.mapper.SeckillOrderMapper;
 import com.seckill.mq.consumer.OrderConsumer;
 import com.seckill.mq.message.SeckillOrderMessage;
+import com.seckill.mq.producer.OrderTimeoutProducer;
 import com.seckill.redis.CompensationScript;
 import com.seckill.redis.RedisKeys;
 import com.seckill.service.OrderReconciliationService;
@@ -14,6 +15,7 @@ import com.seckill.service.OrderTransactionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.redis.core.Cursor;
@@ -51,6 +53,7 @@ class CompensationIntegrationTest {
     @Autowired ReconciliationJob job;
     @Autowired OrderReconciliationService reconciliation;
     @Autowired CompensationScript script;
+    @Autowired ObjectProvider<OrderTimeoutProducer> timeoutProducers;
 
     private final long id = ThreadLocalRandom.current().nextLong(1000000, 1000000000);
     private final long orderId = 918000000000000000L + id;
@@ -83,7 +86,7 @@ class CompensationIntegrationTest {
         redis.opsForHash().put(activity, "stock", "1");
         redis.opsForHash().put(buyers, "7", Long.toString(orderId));
         redis.opsForZSet().add(queue, failed.member(), 100);
-        consumer = new OrderConsumer(transactions, orders);
+        consumer = new OrderConsumer(transactions, orders, timeoutProducers);
     }
 
     @Test

@@ -1,9 +1,11 @@
 package com.seckill.mq.consumer;
 
 import com.seckill.mq.message.SeckillOrderMessage;
+import com.seckill.mq.producer.OrderTimeoutProducer;
 import com.seckill.exception.StockInsufficientException;
 import com.seckill.mapper.SeckillOrderMapper;
 import com.seckill.service.OrderTransactionService;
+import org.springframework.beans.factory.ObjectProvider;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -27,12 +29,13 @@ class OrderConsumerDatabaseTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired OrderTransactionService transactions;
     @Autowired SeckillOrderMapper orders;
+    @Autowired ObjectProvider<OrderTimeoutProducer> timeoutProducers;
     private OrderConsumer consumer;
 
     @BeforeEach
     void setUp() {
         assertThat(jdbc.queryForObject("SELECT DATABASE()", String.class)).isEqualTo("seckill_order_test");
-        consumer = new OrderConsumer(transactions, orders);
+        consumer = new OrderConsumer(transactions, orders, timeoutProducers);
     }
 
     private void prepareActivity(long id) {
