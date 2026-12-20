@@ -45,7 +45,7 @@
 | 库存预热 | 首次发布时初始化 Redis 库存，活动结束前从 Redis 读取剩余数量 | [ActivityMapper](src/main/java/com/seckill/mapper/ActivityMapper.java) |
 | 抢购受理 | 从登录会话获取用户 ID，活动期间重复请求返回原订单号 | [SeckillService](src/main/java/com/seckill/service/SeckillService.java) |
 | 消息投递 | 首次预扣成功后异步发送，收到 `SEND_OK` 后清理待投递记录 | [OrderCreateProducer](src/main/java/com/seckill/mq/producer/OrderCreateProducer.java) |
-| 订单消费 | 调用下单事务，遇到唯一键冲突时核对消息身份 | [OrderCreateConsumer](src/main/java/com/seckill/mq/consumer/OrderCreateConsumer.java) |
+| 订单消费 | 按活动分组批量插单、合并扣库存，冲突后核对身份 | [OrderCreateConsumer](src/main/java/com/seckill/mq/consumer/OrderCreateConsumer.java) |
 | 消息补投 | 按活动领取到期订单，超过补投窗口后转入异常集合 | [PendingRetryJob](src/main/java/com/seckill/job/PendingRetryJob.java) |
 | 异常对账 | 批量核对订单，补建失败记录并按原订单号返还预扣库存 | [ReconciliationJob](src/main/java/com/seckill/job/ReconciliationJob.java) |
 | 支付与取消 | 校验订单归属，按数据库时间判断是否允许支付 | [SeckillOrderController](src/main/java/com/seckill/controller/SeckillOrderController.java) |
@@ -79,8 +79,8 @@ flowchart TD
     Y -->|身份一致且创建失败| V["Lua 核对购买标记后返还库存"]
     Y -->|身份一致且待支付、已支付或已取消| W["仅清理对应异常记录"]
     Y -->|身份冲突或状态未知| U["保留记录并告警"]
-    MQ --> H["消费者读取商品 ID 和秒杀价"]
-    H --> I["MySQL 事务内插入订单，再扣减库存"]
+    MQ --> H["批次内去重，按活动分组"]
+    H --> I["每组独立事务先插单，再合并扣库存"]
     I --> J[("MySQL")]
     K["用户查询本人订单"] --> J
 ```
@@ -106,9 +106,22 @@ flowchart TD
 
 **投递确认**。生产者立即发送订单号、活动 ID 和用户 ID。收到 `SEND_OK` 后移除对应的待投递记录。发送失败或结果不明时保留记录，首次补投最早在预扣 5 秒后进行。
 
-**订单落库**。[下单事务](src/main/java/com/seckill/service/OrderTransactionService.java) 按活动读取商品和价格，沿用预扣时的抢购资格。即使消费时活动已结束，订单仍可创建。事务先插入订单，再按 `stock > 0` 条件扣减 MySQL 库存。扣减失败时订单一起回滚。
+### 批量下单与冲突处理
 
-**重复消费**。订单号主键拦截同一订单的重投。联合唯一索引 `(user_id, activity_id, active_flag)` 限制同一用户在同场活动中最多有一笔有效订单。待支付和已支付订单的虚拟列为 1，已取消和创建失败订单为 NULL。消费者仅在唯一键冲突后查询原订单，订单号、用户和活动全部一致才确认重复消费。其他冲突和数据库异常交给 RocketMQ 重试，最多重试 3 次。
+[消费者](src/main/java/com/seckill/mq/consumer/OrderCreateConsumer.java) 默认每次最多拉取 32 条，每个消费任务最多处理 20 条。消息不足一批时直接处理。先按订单号、活动 ID 和用户 ID 去重，再按活动分组。每组调用独立的[下单事务](src/main/java/com/seckill/service/OrderTransactionService.java)，沿用预扣时的资格，即使消费时活动已结束也可创建订单。
+
+例如同场 12 笔订单只查一次商品和价格，执行一次多行插入，再以 `stock >= 12` 为条件一次扣减 12 件。插入行数不符或扣减失败会回滚该组。事务提交后，只为新订单逐笔异步发送超时提醒。
+
+| 消费结果 | 处理方式 |
+| --- | --- |
+| 唯一键冲突 | 回滚后批量核对身份。三字段相同则跳过，同号异身份转人工核对，尚未落库的订单重试一次批量插入 |
+| 再次冲突或批量库存不足 | 逐笔执行独立事务。单笔仍有身份冲突、其他唯一冲突或库存不足时转人工核对 |
+| 无法解析的消息 | 向异常 Topic 发送原消息定位信息 |
+| 数据库不可用或异常转移未确认 | 保留未解决的错误，继续处理后续分组，回调返回失败。消费最多重试 3 次，已提交订单通过唯一约束去重 |
+
+主键防止重复创建同一订单。联合唯一索引 `(user_id, activity_id, active_flag)` 约束同场有效订单，待支付、已支付时虚拟列为 1，已取消、创建失败时为 NULL。
+
+[异常生产者](src/main/java/com/seckill/mq/producer/OrderConflictProducer.java) 同步发送并检查 `SEND_OK`。异常 Topic 需单独监控，在消息保留期内人工核对。整批重试可能重复转移同一条异常，处理前请核对订单身份或消息来源。系统不会据此自动回补库存。
 
 ### 发送失败后如何恢复
 
@@ -120,7 +133,7 @@ flowchart TD
 
 **异常集合中的订单需要对账。** Broker 可能已收到消息。转入集合时先保留预扣库存和购买标记。开启对账后，任务根据 MySQL 订单状态决定是否返还库存。
 
-生产者收到 `SEND_OK` 后就会清除待投递记录。此后如果消费者持续失败，订单可能进入 RocketMQ 死信队列，Redis 的 `failed` 集合不会自动收录这类消息。排查缺单时应分别检查这两个来源。
+生产者收到 `SEND_OK` 后就会清除待投递记录。此后如果消费者持续失败，订单可能进入 RocketMQ 死信队列，Redis 的 `failed` 集合不会自动收录这类消息。排查缺单时应同时核对待投递记录、异常集合、人工核对 Topic 和消费死信。
 
 ### 异常订单对账
 
@@ -221,11 +234,14 @@ mvn.cmd package
 java -jar target/seckill-system-0.0.1-SNAPSHOT.jar
 ```
 
-**完整下单模式**需要启用 [cloud 配置](src/main/resources/application-cloud.yml) 和消费者开关。只启用 cloud 时，本进程只生产消息。请使用单独的测试 Topic 和消费组，确保 Broker 上已创建对应 Topic。以下示例开启补投、取消、库存释放和两种超时触发方式。三个 Topic 分别用于下单、取消和超时提醒，需提前创建并隔离消费组。旧版本发布的活动需要先核对全局活动登记和待投递记录，任务只扫描已登记的活动。
+**完整下单模式**需要启用 [cloud 配置](src/main/resources/application-cloud.yml) 和消费者开关。只启用 cloud 时，本进程只生产消息。请使用单独的测试 Topic 和消费组，确保 Broker 上已创建对应 Topic。以下示例开启补投、取消、库存释放和两种超时触发方式。请分别创建下单、取消、超时提醒和异常核对四个 Topic。异常 Topic 不带标签，没有自动消费者。旧版本发布的活动需要先核对全局活动登记和待投递记录，任务只扫描已登记的活动。
 
 ```powershell
 $env:ROCKETMQ_NAME_SERVER = Read-Host 'NameServer 地址（主机:端口）'
-$env:SECKILL_ORDER_TOPIC = Read-Host '测试 Topic'
+$env:SECKILL_ORDER_TOPIC = Read-Host '下单 Topic'
+$env:SECKILL_ORDER_CONFLICT_TOPIC = Read-Host '异常核对 Topic'
+$env:SECKILL_ORDER_PULL_BATCH_SIZE = '32'
+$env:SECKILL_ORDER_CONSUME_BATCH_SIZE = '20'
 $env:SECKILL_ORDER_CONSUMER_GROUP = Read-Host '测试消费组'
 $env:SECKILL_ORDER_CONSUMER_ENABLED = 'true'
 $env:SECKILL_RETRY_ENABLED = 'true'
@@ -346,7 +362,7 @@ $first.orderId -eq $again.orderId
 | [ReservationConcurrencyTest](src/test/java/com/seckill/ReservationConcurrencyTest.java) | 1000 个用户争抢 100 件，同一用户并发提交 100 次 |
 | [PendingRetryTest](src/test/java/com/seckill/PendingRetryTest.java) | Redis 批量领取、顺延、迟到转移与异常键 |
 | [PendingRetryJobTest](src/test/java/com/seckill/PendingRetryJobTest.java) | 补投截止时刻、并发确认后跳过转移和单条异常隔离 |
-| [OrderCreateConsumerDatabaseTest](src/test/java/com/seckill/mq/consumer/OrderCreateConsumerDatabaseTest.java) | 验证重复消费时的订单数量与库存变化 |
+| [OrderCreateConsumerDatabaseTest](src/test/java/com/seckill/mq/consumer/OrderCreateConsumerDatabaseTest.java) | 分组去重、8 线程重放、冲突补插和库存不足降级 |
 | [OrderLifecycleConcurrencyTest](src/test/java/com/seckill/OrderLifecycleConcurrencyTest.java) | 支付与取消竞争、释放后丢失确认、复购后旧消息重放 |
 | [OrderReconciliationServiceTest](src/test/java/com/seckill/OrderReconciliationServiceTest.java) | 插入冲突复查、身份和订单状态校验、批次查询与单笔异常隔离 |
 | [ReconciliationTest](src/test/java/com/seckill/ReconciliationTest.java) | 分布式锁、跨活动批次扫描与异常成员跳过 |
@@ -377,7 +393,11 @@ $first.orderId -eq $again.orderId
 | 取消事务提交后返回 UNKNOWN | 约 22 秒后 Broker 回查确认取消，库存恢复 |
 | Lua 释放后、确认消费前抛出异常 | 重投命中标记缺失分支，两端库存均为 100，未重复归还 |
 
-分包后使用隔离 MySQL 和 Redis 运行回归测试，118 项通过，无跳过。云端联调与本地回归分开执行。
+本阶段在隔离 MySQL 和 Redis 上完成 132 项回归测试，全部通过，无跳过。
+
+### 批量下单压测
+
+50 个 JMeter 线程向同一活动提交 1,000 笔有效订单。三轮中位数显示，消费上限从 1 调到 20 后，预扣到事务提交的 P95 从 3,112 ms 降到 367 ms，整轮落库吞吐量从 205.6 提高到 586.7 单/秒。详见[云端批量下单压测报告](perf/batch-orders.md)，其中分别统计了 HTTP 响应、消息排队、落库和提醒确认。
 
 <a id="roadmap"></a>
 ## 🧩 后续规划

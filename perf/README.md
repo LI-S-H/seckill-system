@@ -1,5 +1,7 @@
 # 本地秒杀预扣压测
 
+云端消费者落库、行锁等待和提醒确认数据见[批量下单压测报告](batch-orders.md)。
+
 这轮测量 POST /activities/{id}/seckill 从 HTTP 请求到返回抢购回执的耗时，覆盖登录会话读取、续期、生成订单号和 Redis Lua 预扣。用户会话预置在隔离 Redis，未压测短信登录。MySQL 用于商品、活动的创建和发布。未启用云端 RocketMQ，预扣完成的订单应全部留在 pending。这里的 QPS 不能当作订单落库吞吐量。
 
 ## 运行
