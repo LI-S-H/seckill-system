@@ -1,8 +1,5 @@
 package com.seckill.mq.producer;
 
-import com.seckill.entity.SeckillOrder;
-import com.seckill.enums.OrderStatus;
-import com.seckill.mapper.SeckillOrderMapper;
 import com.seckill.mq.message.OrderTimeoutMessage;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -26,7 +23,6 @@ import org.springframework.stereotype.Component;
 @Slf4j
 public class OrderTimeoutProducer {
     private final RocketMQTemplate rocketMQTemplate;
-    private final SeckillOrderMapper orders;
 
     @Value("${seckill.mq.timeout-topic}")
     private String topic;
@@ -45,10 +41,6 @@ public class OrderTimeoutProducer {
     public void send(OrderTimeoutMessage message) {
         long orderId = message.orderId();
         int level = delayLevel >= 1 && delayLevel <= 18 ? delayLevel : 15;
-        SeckillOrder order = orders.selectById(orderId);
-        if (order == null || OrderStatus.fromCode(order.getStatus()) != OrderStatus.UNPAID) {
-            return;
-        }
         // 提醒只作加速，异步结果不影响原订单消费，也不做业务层重投。
         rocketMQTemplate.asyncSend(topic, buildMessage(message), new SendCallback() {
             @Override

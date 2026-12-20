@@ -15,6 +15,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 @Service
 @RequiredArgsConstructor
@@ -51,6 +52,41 @@ public class OrderTransactionService {
         int rowsAffected = activityMapper.deductStock(message.activityId());
         if (rowsAffected == 0) {
             throw new StockInsufficientException(message.activityId());
+        }
+    }
+
+    /**
+     * 同场次订单共用一个事务，调用方只传非空、去重后的同活动消息。
+     * 异常必须穿过事务代理，回滚完成后再由消费者判断是否降级。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void createOrders(List<OrderCreateMessage> messages) {
+        // 1. 入参必须非空且同场次，否则批量插单和合并扣库存都失去意义。
+        if (messages == null || messages.isEmpty()) {
+            throw new IllegalArgumentException("批量下单消息不能为空");
+        }
+        long activityId = messages.getFirst().activityId();
+        for (OrderCreateMessage message : messages) {
+            if (message.activityId() != activityId) {
+                throw new IllegalArgumentException("批量下单消息必须属于同一场次，activityId=" + activityId);
+            }
+        }
+        // 2. 同场次只查一次活动详情，商品、价格和数据库时间共用。
+        OrderTerms terms = activityMapper.findOrderTerms(activityId);
+        if (terms == null) {
+            throw new IllegalArgumentException("活动不存在，activityId=" + activityId);
+        }
+        LocalDateTime expireTime = terms.databaseTime().plus(properties.paymentTimeout());
+
+        // 3. 批量插单，插入行数必须等于消息数；唯一冲突交给事务代理回滚并抛给消费者。
+        int inserted = orderMapper.insertOrders(messages, terms, expireTime);
+        if (inserted != messages.size()) {
+            throw new IllegalStateException("批量插单行数不一致，期望=" + messages.size() + "，实际=" + inserted);
+        }
+        // 4. 同场次合并扣库存，库存不足必须整体回滚。
+        int deducted = activityMapper.deductBatch(activityId, messages.size());
+        if (deducted != 1) {
+            throw new StockInsufficientException(activityId);
         }
     }
 

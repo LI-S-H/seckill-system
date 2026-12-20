@@ -2,17 +2,17 @@ package com.seckill;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.seckill.config.OrderProperties;
-import com.seckill.entity.SeckillOrder;
 import com.seckill.enums.OrderCancelReason;
 import com.seckill.mapper.ActivityMapper;
 import com.seckill.mapper.SeckillOrderMapper;
 import com.seckill.mq.consumer.OrderCreateConsumer;
 import com.seckill.mq.consumer.OrderReleaseConsumer;
 import com.seckill.mq.message.OrderCancelMessage;
-import com.seckill.mq.message.OrderTimeoutMessage;
 import com.seckill.mq.message.OrderCreateMessage;
-import com.seckill.mq.transaction.OrderCancelTransactionListener;
+import com.seckill.mq.message.OrderTimeoutMessage;
+import com.seckill.mq.producer.OrderConflictProducer;
 import com.seckill.mq.producer.OrderTimeoutProducer;
+import com.seckill.mq.transaction.OrderCancelTransactionListener;
 import com.seckill.redis.OrderReleaseRedis;
 import com.seckill.service.OrderTransactionService;
 import org.apache.rocketmq.client.producer.SendCallback;
@@ -39,12 +39,9 @@ class OrderLifecycleFixTest {
     @ValueSource(ints = {0, 15, 19})
     void submitsEvenWhenLevelNeedsFallback(int level) {
         var mq = mock(RocketMQTemplate.class);
-        var producer = new OrderTimeoutProducer(mq, orders);
+        var producer = new OrderTimeoutProducer(mq);
         ReflectionTestUtils.setField(producer, "topic", "test");
         ReflectionTestUtils.setField(producer, "delayLevel", level);
-        var order = new SeckillOrder();
-        order.setStatus(1);
-        when(orders.selectById(101L)).thenReturn(order);
         producer.send(new OrderTimeoutMessage(101));
         verify(mq).asyncSend(eq("test"), any(Message.class), any(SendCallback.class), eq(3000L), eq(15));
     }
@@ -55,7 +52,8 @@ class OrderLifecycleFixTest {
         var producer = mock(OrderTimeoutProducer.class);
         factory.registerSingleton("reminder", producer);
         var tx = mock(OrderTransactionService.class);
-        var consumer = new OrderCreateConsumer(tx, orders, factory.getBeanProvider(OrderTimeoutProducer.class));
+        var consumer = new OrderCreateConsumer(tx, orders, factory.getBeanProvider(OrderTimeoutProducer.class),
+                new ObjectMapper(), mock(OrderConflictProducer.class));
         doThrow(new IllegalStateException("提醒异常")).when(producer).send(any());
         var message = new OrderCreateMessage(101, 22, 33);
         consumer.onMessage(message);

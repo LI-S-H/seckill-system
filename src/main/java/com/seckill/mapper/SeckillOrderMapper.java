@@ -1,8 +1,10 @@
 package com.seckill.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
-import com.seckill.mq.message.OrderCreateMessage;
+import com.seckill.dto.internal.OrderTerms;
 import com.seckill.entity.SeckillOrder;
+import com.seckill.mq.message.OrderCreateMessage;
+import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
@@ -20,6 +22,31 @@ public interface SeckillOrderMapper extends BaseMapper<SeckillOrder> {
      */
     @Select("SELECT id AS orderId, activity_id AS activityId, user_id AS userId FROM tb_seckill_order WHERE id = #{orderId}")
     Optional<OrderCreateMessage> findIdentity(long orderId);
+
+    /** 同场次非空消息共用商品、价格和数据库时间。返回插入行数，唯一冲突交给外层事务处理。 */
+    @Insert("""
+            <script>
+            INSERT INTO tb_seckill_order
+                (id, user_id, activity_id, product_id, amount, status, create_time, update_time, expire_time)
+            VALUES
+            <foreach collection="messages" item="m" separator=",">
+                (#{m.orderId}, #{m.userId}, #{m.activityId}, #{terms.productId}, #{terms.seckillPrice},
+                 1, #{terms.databaseTime}, #{terms.databaseTime}, #{expireTime})
+            </foreach>
+            </script>
+            """)
+    int insertOrders(@Param("messages") List<OrderCreateMessage> messages,
+                     @Param("terms") OrderTerms terms, @Param("expireTime") LocalDateTime expireTime);
+
+    /** 批量冲突回滚后按非空订单号集合核对三元组，缺失的订单仍需处理。 */
+    @Select("""
+            <script>
+            SELECT id AS orderId, activity_id AS activityId, user_id AS userId FROM tb_seckill_order
+            WHERE id IN
+            <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </script>
+            """)
+    List<OrderCreateMessage> findIdentities(@Param("ids") Set<Long> ids);
 
     /** 批量核对非空订单号集合，仅返回身份和状态。未落库的订单不出现在结果中。 */
     @Select("""

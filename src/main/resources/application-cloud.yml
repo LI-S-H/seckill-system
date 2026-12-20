@@ -7,6 +7,9 @@ seckill:
     consumer-enabled: ${SECKILL_ORDER_CONSUMER_ENABLED:false}
     consumer-group: ${SECKILL_ORDER_CONSUMER_GROUP:seckill-order-consumer-develop}
     order-topic: ${SECKILL_ORDER_TOPIC:seckill-order-create-develop}
+    pull-batch-size: ${SECKILL_ORDER_PULL_BATCH_SIZE:32}
+    consume-batch-size: ${SECKILL_ORDER_CONSUME_BATCH_SIZE:20}
+    conflict-topic: ${SECKILL_ORDER_CONFLICT_TOPIC:seckill-order-conflict-develop}
     # 取消事务消息：独立生产组和 Topic，禁止与下单/延迟消息混用。
     cancel-enabled: ${SECKILL_ORDER_CANCEL_ENABLED:false}
     cancel-producer-group: ${SECKILL_ORDER_CANCEL_PRODUCER_GROUP:seckill-order-cancel-producer-develop}

@@ -1,19 +1,20 @@
 package com.seckill;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.seckill.config.OrderProperties;
 import com.seckill.config.OrderTimeoutConfig;
 import com.seckill.config.SeckillProperties;
 import com.seckill.job.OrderTimeoutJob;
 import com.seckill.mapper.ActivityMapper;
 import com.seckill.mapper.SeckillOrderMapper;
+import com.seckill.mq.config.OrderCancelRocketMQTemplate;
 import com.seckill.mq.consumer.OrderReleaseConsumer;
 import com.seckill.mq.consumer.OrderTimeoutConsumer;
 import com.seckill.mq.producer.OrderCancelProducer;
-import com.seckill.mq.config.OrderCancelRocketMQTemplate;
-import com.seckill.mq.transaction.OrderCancelTransactionListener;
+import com.seckill.mq.producer.OrderConflictProducer;
 import com.seckill.mq.producer.OrderTimeoutProducer;
+import com.seckill.mq.transaction.OrderCancelTransactionListener;
 import com.seckill.redis.OrderReleaseRedis;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.seckill.service.OrderTransactionService;
 import com.seckill.service.SeckillOrderService;
 import org.apache.rocketmq.spring.annotation.ExtRocketMQTemplateConfiguration;
@@ -48,7 +49,7 @@ class OrderLifecycleConfigTest {
             .withUserConfiguration(OrderCancelRocketMQTemplate.class, OrderCancelProducer.class,
                     OrderCancelTransactionListener.class, OrderReleaseConsumer.class,
                     OrderTimeoutConsumer.class, OrderTimeoutProducer.class, OrderTimeoutJob.class,
-                    OrderTimeoutConfig.class);
+                    OrderTimeoutConfig.class, OrderConflictProducer.class);
 
     @Test
     void mqComponentsStayDisabledWithoutCloudProfileOrExplicitFlags() {
@@ -84,6 +85,7 @@ class OrderLifecycleConfigTest {
         runner.withPropertyValues(
                         "spring.profiles.active=cloud",
                         "seckill.mq.cancel-enabled=true",
+                        "seckill.mq.consumer-enabled=true",
                         "seckill.mq.cancel-producer-group=test-cancel-group",
                         "seckill.mq.cancel-topic=test-cancel-topic",
                         "seckill.mq.release-consumer-enabled=true",
@@ -97,6 +99,7 @@ class OrderLifecycleConfigTest {
                 .run(ctx -> {
                     assertThat(ctx).hasSingleBean(OrderCancelRocketMQTemplate.class);
                     assertThat(ctx).hasBean("orderCancelRocketMQTemplate");
+                    assertThat(ctx).hasSingleBean(OrderConflictProducer.class);
                     assertThat(ctx).hasSingleBean(OrderCancelProducer.class);
                     assertThat(ctx).hasSingleBean(OrderCancelTransactionListener.class);
                     assertThat(ctx).hasSingleBean(OrderReleaseConsumer.class);

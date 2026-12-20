@@ -34,6 +34,11 @@ public interface ActivityMapper extends BaseMapper<SeckillActivity> {
     @Update("UPDATE tb_seckill_activity SET stock = stock - 1 WHERE id = #{id} AND stock > 0")
     int deductStock(long activityId);
 
+    /** 同一场次合并扣减，只有数量为正且库存充足才返回 1。 */
+    @Update("UPDATE tb_seckill_activity SET stock = stock - #{count} "
+            + "WHERE id = #{id} AND #{count} > 0 AND stock >= #{count}")
+    int deductBatch(@Param("id") long activityId, @Param("count") int count);
+
     /** 恢复库存。 */
     @Update("UPDATE tb_seckill_activity SET stock = stock + 1 WHERE id = #{activityId} AND stock < initial_stock")
     int restoreStock(@Param("activityId") long activityId);

@@ -1,5 +1,6 @@
 package com.seckill;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.seckill.dto.internal.FailedOrder;
 import com.seckill.enums.OrderStatus;
 import com.seckill.job.ReconciliationJob;
@@ -7,6 +8,7 @@ import com.seckill.mapper.ActivityMapper;
 import com.seckill.mapper.SeckillOrderMapper;
 import com.seckill.mq.consumer.OrderCreateConsumer;
 import com.seckill.mq.message.OrderCreateMessage;
+import com.seckill.mq.producer.OrderConflictProducer;
 import com.seckill.mq.producer.OrderTimeoutProducer;
 import com.seckill.redis.OrderCompensationRedis;
 import com.seckill.redis.RedisKeys;
@@ -21,9 +23,9 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.redis.core.Cursor;
 import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
@@ -86,7 +88,8 @@ class CompensationIntegrationTest {
         redis.opsForHash().put(activity, "stock", "1");
         redis.opsForHash().put(buyers, "7", Long.toString(orderId));
         redis.opsForZSet().add(queue, failed.member(), 100);
-        consumer = new OrderCreateConsumer(transactions, orders, timeoutProducers);
+        consumer = new OrderCreateConsumer(transactions, orders, timeoutProducers,
+                new ObjectMapper(), mock(OrderConflictProducer.class));
     }
 
     @Test

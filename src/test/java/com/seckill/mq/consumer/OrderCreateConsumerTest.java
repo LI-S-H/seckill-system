@@ -1,11 +1,13 @@
 package com.seckill.mq.consumer;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.seckill.mapper.SeckillOrderMapper;
+import com.seckill.mq.producer.OrderConflictProducer;
 import com.seckill.service.OrderTransactionService;
 import org.apache.rocketmq.spring.annotation.RocketMQMessageListener;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -16,6 +18,8 @@ class OrderCreateConsumerTest {
             .withInitializer(new ConfigDataApplicationContextInitializer())
             .withBean(OrderTransactionService.class, () -> mock(OrderTransactionService.class))
             .withBean(SeckillOrderMapper.class, () -> mock(SeckillOrderMapper.class))
+            .withBean(ObjectMapper.class, ObjectMapper::new)
+            .withBean(OrderConflictProducer.class, () -> mock(OrderConflictProducer.class))
             .withUserConfiguration(OrderCreateConsumer.class);
 
     @Test

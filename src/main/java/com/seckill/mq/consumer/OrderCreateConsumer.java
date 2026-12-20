@@ -1,19 +1,35 @@
 package com.seckill.mq.consumer;
 
-import com.seckill.mq.message.OrderTimeoutMessage;
-import com.seckill.mq.message.OrderCreateMessage;
-import com.seckill.mq.producer.OrderTimeoutProducer;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.seckill.exception.StockInsufficientException;
 import com.seckill.mapper.SeckillOrderMapper;
+import com.seckill.mq.message.OrderCreateMessage;
+import com.seckill.mq.message.OrderTimeoutMessage;
+import com.seckill.mq.producer.OrderConflictProducer.Reason;
+import com.seckill.mq.producer.OrderConflictProducer;
+import com.seckill.mq.producer.OrderTimeoutProducer;
 import com.seckill.service.OrderTransactionService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.rocketmq.client.consumer.DefaultMQPushConsumer;
+import org.apache.rocketmq.client.consumer.listener.ConsumeConcurrentlyContext;
+import org.apache.rocketmq.client.consumer.listener.ConsumeConcurrentlyStatus;
+import org.apache.rocketmq.client.consumer.listener.MessageListenerConcurrently;
+import org.apache.rocketmq.common.message.MessageExt;
 import org.apache.rocketmq.spring.annotation.RocketMQMessageListener;
 import org.apache.rocketmq.spring.core.RocketMQListener;
+import org.apache.rocketmq.spring.core.RocketMQPushConsumerLifecycleListener;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Component;
+
+import java.io.IOException;
+import java.util.*;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Component
@@ -24,35 +40,191 @@ import org.springframework.stereotype.Component;
         consumerGroup = "${seckill.mq.consumer-group}",
         maxReconsumeTimes = 3)
 @RequiredArgsConstructor
-public class OrderCreateConsumer implements RocketMQListener<OrderCreateMessage> {
+public class OrderCreateConsumer implements RocketMQListener<OrderCreateMessage>,
+        RocketMQPushConsumerLifecycleListener {
     private final OrderTransactionService transactions;
     private final SeckillOrderMapper orders;
     // 超时提醒生产者默认关闭，必须用 ObjectProvider 可选获取，避免 cloud + consumer-enabled 但未开提醒时启动失败。
     private final ObjectProvider<OrderTimeoutProducer> timeoutProducers;
 
-    /**
-     * 消费一笔已获抢购资格的订单。正常返回表示确认消费，抛出异常交由 RocketMQ 重试。
-     * @param message 入口生成的订单号、活动编号和用户编号，重投时必须保持不变
-     */
+    private final ObjectMapper json;
+    private final OrderConflictProducer conflicts;
+
+    @Value("${seckill.mq.pull-batch-size}")
+    private int pullSize;
+
+    @Value("${seckill.mq.consume-batch-size}")
+    private int batchSize;
+
+    /** 复用 Spring 创建的客户端，保留每次并发回调的完整消息列表。 */
+    @Override
+    public void prepareStart(DefaultMQPushConsumer consumer) {
+        consumer.setPullBatchSize(pullSize);
+        consumer.setConsumeMessageBatchMaxSize(batchSize);
+        consumer.setMessageListener((MessageListenerConcurrently) this::consumeBatch);
+    }
+
+    /** 坏消息单独转移。只要有一条未确认处理完成，就让客户端重试。 */
+    private ConsumeConcurrentlyStatus consumeBatch(List<MessageExt> messages, ConsumeConcurrentlyContext context) {
+        List<OrderCreateMessage> ordersToCreate = new ArrayList<>(messages.size());
+        boolean retry = false;
+        var reader = json.readerFor(OrderCreateMessage.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+        for (MessageExt raw : messages) {
+            try {
+                OrderCreateMessage order = raw.getBody() == null ? null : reader.readValue(raw.getBody());
+                if (order != null) {
+                    ordersToCreate.add(order);
+                    continue;
+                }
+            } catch (IOException e) {
+                log.warn("无法解析下单消息，msgId={}", raw.getMsgId());
+            }
+            try {
+                conflicts.sendMalformed(raw);
+            } catch (RuntimeException e) {
+                retry = true;
+                log.error("坏消息转移失败，msgId={}", raw.getMsgId(), e);
+            }
+        }
+        try {
+            if (!ordersToCreate.isEmpty()) {
+                processOrders(ordersToCreate);
+            }
+        } catch (RuntimeException e) {
+            log.error("下单批次存在未完成消息，数量={}", ordersToCreate.size(), e);
+            retry = true;
+        }
+        return retry ? ConsumeConcurrentlyStatus.RECONSUME_LATER : ConsumeConcurrentlyStatus.CONSUME_SUCCESS;
+    }
+
+    /** 批次编排不加外层事务。正常返回表示所有有效消息都已落库、确认重复或转移成功。 */
+    void processOrders(List<OrderCreateMessage> messages) {
+        if (messages.size() == 1) {
+            onMessage(messages.getFirst());
+            return;
+        }
+        // 用 LinkedHashSet 按三字段去重，再按 activityId 分组。单条组调用 onMessage。
+        LinkedHashSet<OrderCreateMessage> uniqueOrders = new LinkedHashSet<>(messages);
+        Map<Long, List<OrderCreateMessage>> groups = new LinkedHashMap<>();
+        for (OrderCreateMessage order : uniqueOrders) {
+            groups.computeIfAbsent(order.activityId(), id -> new ArrayList<>()).add(order);
+        }
+        // 单条组走 onMessage，多条组走 processGroup；单组失败不阻塞后续分组，全部处理完统一抛出。
+        RuntimeException failure = null;
+        for (List<OrderCreateMessage> group : groups.values()) {
+            try {
+                if (group.size() == 1) {
+                    onMessage(group.getFirst());
+                } else {
+                    processGroup(group);
+                }
+            } catch (RuntimeException e) {
+                log.error("下单分组未完成，activityId={}，数量={}", group.getFirst().activityId(), group.size(), e);
+                failure = merge(failure, e);
+            }
+        }
+        if (failure != null) {
+            throw failure;
+        }
+    }
+
+    /** 同场次批量下单：首次批量 → 唯一冲突核对后二次批量 → 补插仍失败或库存不足逐条降级。 */
+    private void processGroup(List<OrderCreateMessage> group) {
+        RuntimeException unresolved = null;
+        try {
+            transactions.createOrders(group);
+            group.forEach(this::sendTimeoutMessage);
+            return;
+        } catch (StockInsufficientException e) {
+            log.warn("同场次批量扣库存不足，逐条降级，activityId={}", group.getFirst().activityId());
+            unresolved = degrade(group);
+        } catch (DuplicateKeyException e) {
+            log.warn("同场次批量插单唯一冲突，核对后补插，activityId={}", group.getFirst().activityId());
+            // 整批已回滚：三字段一致幂等结束，同号异身份转异常 Topic，缺失项保留待补插。
+            Set<Long> ids = group.stream().map(OrderCreateMessage::orderId).collect(Collectors.toSet());
+            Map<Long, OrderCreateMessage> stored = orders.findIdentities(ids).stream()
+                    .collect(Collectors.toMap(OrderCreateMessage::orderId, identity -> identity));
+            List<OrderCreateMessage> missing = new ArrayList<>();
+            for (OrderCreateMessage order : group) {
+                OrderCreateMessage existing = stored.get(order.orderId());
+                if (existing == null) {
+                    missing.add(order);
+                } else if (!order.equals(existing)) {
+                    try {
+                        conflicts.send(order, Reason.IDENTITY_CONFLICT);
+                    } catch (RuntimeException sendFailure) {
+                        log.error("同号异身份订单转移失败，orderId={}", order.orderId(), sendFailure);
+                        unresolved = merge(unresolved, sendFailure);
+                    }
+                }
+            }
+            if (!missing.isEmpty()) {
+                try {
+                    if (missing.size() == 1) {
+                        onMessage(missing.getFirst());
+                    } else {
+                        transactions.createOrders(missing);
+                        missing.forEach(this::sendTimeoutMessage);
+                    }
+                } catch (DuplicateKeyException | StockInsufficientException retryFailure) {
+                    log.warn("同场次补插仍未成功，逐条降级，数量={}", missing.size());
+                    unresolved = merge(unresolved, degrade(missing));
+                }
+            }
+        }
+        if (unresolved != null) {
+            throw unresolved;
+        }
+    }
+
+    /** 逐条降级：库存不足由 onMessage 转异常 Topic；基础设施异常继续后续订单并汇总返回。 */
+    private RuntimeException degrade(List<OrderCreateMessage> batch) {
+        RuntimeException unresolved = null;
+        for (OrderCreateMessage order : batch) {
+            try {
+                onMessage(order);
+            } catch (RuntimeException e) {
+                log.error("降级处理订单失败，orderId={}", order.orderId(), e);
+                unresolved = merge(unresolved, e);
+            }
+        }
+        return unresolved;
+    }
+
+    /** 合并未解决异常：保留首个异常并挂接后续，最终抛出交由客户端重试。 */
+    private static RuntimeException merge(RuntimeException first, RuntimeException next) {
+        if (first == null) {
+            return next;
+        }
+        // 降级全部成功时没有新增异常，同一异常实例也不能附加到自身。
+        if (next != null && first != next) {
+            first.addSuppressed(next);
+        }
+        return first;
+    }
+
+    /** 单条组和降级订单共用。已提交的同身份订单不再扣库存，也不重复发送超时提醒。 */
     @Override
     public void onMessage(OrderCreateMessage message) {
         try {
             transactions.createOrder(message);
         } catch (DuplicateKeyException e) {
-            boolean isDuplicate = orders.findIdentity(message.orderId())
-                    .filter(message::equals)
-                    .isPresent();
-            if (!isDuplicate) {
-                log.error("订单唯一键异常冲突，message={}", message, e);
-                throw e;
+            var existing = orders.findIdentity(message.orderId());
+            if (existing.isEmpty()) {
+                conflicts.send(message, Reason.UNIQUE_CONFLICT);
+            } else if (!message.equals(existing.get())) {
+                conflicts.send(message, Reason.IDENTITY_CONFLICT);
             }
             return;
-        } catch (Exception e) {
-            log.error("创建订单 {} 失败", message.orderId(), e);
-            throw e;
+        } catch (StockInsufficientException e) {
+            conflicts.send(message, Reason.STOCK_INSUFFICIENT);
+            return;
         }
+        sendTimeoutMessage(message);
+    }
 
-        // 订单事务已提交，提醒失败交由到期扫描处理，不能触发下单重试。
+    /** 仅通知本次事务新建的订单，提交提醒失败由超时扫描兜底。 */
+    private void sendTimeoutMessage(OrderCreateMessage message) {
         try {
             timeoutProducers.ifAvailable(producer -> producer.send(new OrderTimeoutMessage(message.orderId())));
         } catch (RuntimeException e) {
