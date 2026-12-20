@@ -1,9 +1,9 @@
 package com.seckill.redis;
 
-import cn.hutool.core.bean.BeanUtil;
 import com.seckill.config.LoginProperties;
 import com.seckill.dto.response.UserDTO;
 import lombok.RequiredArgsConstructor;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Component;
@@ -25,6 +25,13 @@ public class LoginRedis {
             redis.call('HSET', KEYS[1], 'id', ARGV[1], 'nickName', ARGV[2], 'icon', ARGV[3])
             return redis.call('PEXPIRE', KEYS[1], ARGV[4])
             """, Long.class);
+
+    private static final DefaultRedisScript<List> REFRESH = new DefaultRedisScript<>();
+
+    static {
+        REFRESH.setLocation(new ClassPathResource("lua/refresh_token.lua"));
+        REFRESH.setResultType(List.class);
+    }
 
     private final StringRedisTemplate redis;
     private final LoginProperties properties;
@@ -54,11 +61,11 @@ public class LoginRedis {
      * @return 会话用户信息，无效会话返回 null
      */
     public UserDTO findSession(String token) {
-        String key = RedisKeys.loginToken(token);
-        var fields = redis.opsForHash().entries(key);
-        if (!fields.isEmpty() && Boolean.TRUE.equals(redis.expire(key, properties.tokenTtl()))) {
-            return BeanUtil.fillBeanWithMap(fields, new UserDTO(), false);
+        List<?> fields = redis.execute(REFRESH, List.of(RedisKeys.loginToken(token)),
+                Long.toString(properties.tokenTtl().toMillis()));
+        if (fields == null || fields.isEmpty()) {
+            return null;
         }
-        return null;
+        return new UserDTO(Long.valueOf((String) fields.getFirst()), (String) fields.get(1), (String) fields.get(2));
     }
 }

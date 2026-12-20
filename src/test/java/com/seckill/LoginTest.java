@@ -2,6 +2,8 @@ package com.seckill;
 
 import com.seckill.utils.UserHolder;
 import com.seckill.redis.RedisIdWorker;
+import com.seckill.redis.LoginRedis;
+import com.seckill.redis.RedisKeys;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -12,6 +14,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
@@ -26,6 +29,27 @@ class LoginTest {
     @Autowired StringRedisTemplate redis;
     @Autowired ObjectMapper json;
     @Autowired RedisIdWorker ids;
+    @Autowired LoginRedis sessions;
+
+    @Test
+    void refreshesOnlyValidSessionsAndKeepsLongIds() {
+        String token = UUID.randomUUID().toString().replace("-", "");
+        String key = RedisKeys.loginToken(token);
+        assertThat(sessions.findSession(token)).isNull();
+        assertThat(redis.hasKey(key)).isFalse();
+        redis.opsForHash().put(key, "nickName", "无效会话");
+        redis.expire(key, Duration.ofSeconds(30));
+        assertThat(sessions.findSession(token)).isNull();
+        assertThat(redis.getExpire(key)).isBetween(1L, 30L);
+
+        sessions.saveSession(token, 9007199254740993L, "测试用户", "");
+        redis.expire(key, Duration.ofSeconds(30));
+        var user = sessions.findSession(token);
+        assertThat(user.getId()).isEqualTo(9007199254740993L);
+        assertThat(user.getNickName()).isEqualTo("测试用户");
+        assertThat(user.getIcon()).isEmpty();
+        assertThat(redis.getExpire(key)).isBetween(1790L, 1800L);
+    }
 
     @Test
     void rejectsAnonymousUserAndInvalidPhone() throws Exception {
