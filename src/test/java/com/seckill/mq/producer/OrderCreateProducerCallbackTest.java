@@ -4,7 +4,6 @@ import com.seckill.mq.message.OrderCreateMessage;
 import com.seckill.redis.PendingOrderRedis;
 import com.seckill.redis.OrderReservationRedis;
 import com.seckill.service.SeckillService;
-import com.seckill.redis.RedisIdWorker;
 import org.apache.rocketmq.client.producer.SendCallback;
 import org.apache.rocketmq.client.producer.SendResult;
 import org.apache.rocketmq.client.producer.SendStatus;
@@ -93,12 +92,9 @@ class OrderCreateProducerCallbackTest {
     void duplicateReturnsOriginalReceiptWithoutResending() {
         var beans = new DefaultListableBeanFactory();
         beans.registerSingleton("producer", producer);
-        var ids = mock(RedisIdWorker.class);
         var script = mock(OrderReservationRedis.class);
-        var service = new SeckillService(ids, script, beans.getBeanProvider(OrderCreateProducer.class));
-        when(ids.nextId("order")).thenReturn(91L, 92L);
-        doReturn(List.of(0L, "91")).when(script).execute(1, 2, 91);
-        doReturn(List.of(4L, "91")).when(script).execute(1, 2, 92);
+        var service = new SeckillService(script, beans.getBeanProvider(OrderCreateProducer.class));
+        doReturn(List.of(0L, "91"), List.of(4L, "91")).when(script).execute(1, 2);
         var first = service.reserve(1, 2);
         assertThat(first).isEqualTo(new SeckillService.Receipt("91", "PROCESSING"));
         verify(mq).asyncSend(eq("test"), argThat((Message<?> m) -> order.equals(m.getPayload())),

@@ -54,10 +54,10 @@ class OrderLifecycleConcurrencyTest {
     @Autowired PendingOrderRedis pending;
 
     private final long activityId = ThreadLocalRandom.current().nextLong(1000000, 1000000000);
-    private final long orderId = 922000000000000000L + activityId;
+    private long orderId;
     private final String activity = RedisKeys.activity(activityId);
     private final String buyers = RedisKeys.buyers(activityId);
-    private final OrderCancelMessage cancel = new OrderCancelMessage(orderId, activityId, 7, OrderCancelReason.USER);
+    private OrderCancelMessage cancel;
     private OrderReleaseConsumer consumer;
 
     @BeforeEach
@@ -77,15 +77,19 @@ class OrderLifecycleConcurrencyTest {
                 "endTime", Long.toString(now + 60000)));
         redis.expire(activity, Duration.ofMinutes(5));
         consumer = new OrderReleaseConsumer(release, activities, properties);
-        buy(orderId);
+        orderId = buy();
+        cancel = new OrderCancelMessage(orderId, activityId, 7, OrderCancelReason.USER);
         assertState(OrderStatus.UNPAID, 99, Long.toString(orderId));
     }
 
-    private void buy(long id) {
+    private long buy() {
+        List<?> result = reservation.execute(activityId, 7);
+        assertThat(result.getFirst()).isEqualTo(0L);
+        long id = Long.parseLong((String) result.get(1));
         var message = new OrderCreateMessage(id, activityId, 7);
-        assertThat(reservation.execute(activityId, 7, id)).isEqualTo(List.of(0L, Long.toString(id)));
         pending.remove(message);
         transactions.createOrder(message);
+        return id;
     }
 
     @Test
@@ -129,10 +133,11 @@ class OrderLifecycleConcurrencyTest {
     void oldReleaseReplayAfterRepurchaseKeepsNewMarkerAndStock() {
         assertThat(transactions.cancelOrder(cancel)).isTrue();
         consumer.onMessage(cancel);
-        buy(orderId + 1);
+        long newId = buy();
+        assertThat(newId).isNotEqualTo(orderId);
         consumer.onMessage(cancel);
-        assertState(OrderStatus.CANCELLED, 99, Long.toString(orderId + 1));
-        assertThat(orders.selectById(orderId + 1).getStatus()).isEqualTo(OrderStatus.UNPAID.getCode());
+        assertState(OrderStatus.CANCELLED, 99, Long.toString(newId));
+        assertThat(orders.selectById(newId).getStatus()).isEqualTo(OrderStatus.UNPAID.getCode());
     }
 
     private void assertState(OrderStatus status, int stock, String marker) {

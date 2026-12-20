@@ -10,7 +10,7 @@ import java.time.ZoneOffset;
 @Component
 @RequiredArgsConstructor
 public class RedisIdWorker {
-    private static final long BEGIN_TIMESTAMP = 1767225600L;
+    static final long BEGIN_TIMESTAMP = 1767225600L;
     private final StringRedisTemplate redis;
 
     /** 按业务前缀隔离序列，返回高位为 UTC 相对秒数、低位为当日序号的 ID。 */

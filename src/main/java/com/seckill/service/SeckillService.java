@@ -3,7 +3,6 @@ package com.seckill.service;
 import com.seckill.enums.SeckillResultCode;
 import com.seckill.mq.message.OrderCreateMessage;
 import com.seckill.mq.producer.OrderCreateProducer;
-import com.seckill.redis.RedisIdWorker;
 import com.seckill.redis.OrderReservationRedis;
 import org.springframework.beans.factory.ObjectProvider;
 import lombok.RequiredArgsConstructor;
@@ -18,7 +17,6 @@ import java.util.List;
 @Service
 @RequiredArgsConstructor
 public class SeckillService {
-    private final RedisIdWorker ids;
     private final OrderReservationRedis script;
     // 默认环境只测试预扣，cloud 环境才注册生产者。
     private final ObjectProvider<OrderCreateProducer> producers;
@@ -34,8 +32,7 @@ public class SeckillService {
      * @return 新订单或已有订单的受理凭证
      */
     public Receipt reserve(long activityId, long userId) {
-        long orderId = ids.nextId("order");
-        List<?> result = script.execute(activityId, userId, orderId);
+        List<?> result = script.execute(activityId, userId);
         if (result == null || result.isEmpty() || !(result.getFirst() instanceof Long code)
                 || code < 0 || code > Integer.MAX_VALUE) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "预扣状态码异常");
@@ -52,12 +49,10 @@ public class SeckillService {
             case ACTIVITY_UNAVAILABLE, NOT_STARTED, ENDED, SOLD_OUT ->
                     throw new ResponseStatusException(HttpStatus.CONFLICT, status.getLabel());
             case SUCCESS, DUPLICATE -> {
-                // 重复请求必须返回已受理的原订单号，不能使用新生成的候选编号。
                 if (result.size() < 2 || !(result.get(1) instanceof String orderNo) || orderNo.isBlank()) {
                     throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "预扣结果缺少订单号");
                 }
-                // 使用校验后的原订单号、activityId、userId 构建 OrderCreateMessage。
-                // DUPLICATE 直接返回原凭证，不能投递，也不能用本次生成的新编号替换原编号。
+                // 重复请求直接返回原凭证，只有首次预扣才投递。
                 if (status == SeckillResultCode.SUCCESS) {
                     producers.ifAvailable(producer -> producer.send(
                             new OrderCreateMessage(Long.parseLong(orderNo), activityId, userId)));

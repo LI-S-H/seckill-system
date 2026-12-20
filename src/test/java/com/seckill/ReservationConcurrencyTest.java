@@ -42,14 +42,13 @@ class ReservationConcurrencyTest {
     private void race(int requests, int stock, boolean sameUser) throws Exception {
         long id = ThreadLocalRandom.current().nextLong(1L << 40, 1L << 50);
         List<String> keys = List.of(RedisKeys.activity(id), RedisKeys.buyers(id), RedisKeys.pending(id));
-        List<?> missing = script.execute(id, 1, 1);
+        List<?> missing = script.execute(id, 1);
 
         assertThat(missing).isEqualTo(List.of(1L));
         long now = System.currentTimeMillis();
         redis.opsForHash().putAll(keys.get(0), Map.of("beginTime", Long.toString(now - 1000),
                 "endTime", Long.toString(now + 60000), "stock", Integer.toString(stock)));
         redis.expire(keys.get(0), Duration.ofMinutes(2));
-        long firstOrder = 9007199254740993L;
         CountDownLatch gate = new CountDownLatch(1);
         List<Future<List<?>>> tasks = new ArrayList<>();
         try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -57,7 +56,7 @@ class ReservationConcurrencyTest {
                 int index = i;
                 tasks.add(pool.submit(() -> {
                     gate.await();
-                    return script.execute(id, sameUser ? 1 : index + 1, firstOrder + index);
+                    return script.execute(id, sameUser ? 1 : index + 1);
                 }));
             }
             gate.countDown();
@@ -67,7 +66,8 @@ class ReservationConcurrencyTest {
             for (int i = 0; i < requests; i++) {
                 List<?> result = tasks.get(i).get(20, TimeUnit.SECONDS);
                 if (Long.valueOf(0).equals(result.get(0))) {
-                    String order = Long.toString(firstOrder + i);
+                    String order = (String) result.get(1);
+                    assertThat(Long.parseLong(order)).isPositive();
                     assertThat(result).isEqualTo(List.of(0L, order));
                     buyers.put(sameUser ? "1" : Integer.toString(i + 1), order);
                     accepted++;
@@ -79,6 +79,7 @@ class ReservationConcurrencyTest {
                 }
             }
             assertThat(accepted).isEqualTo(stock);
+            assertThat(buyers.values()).doesNotHaveDuplicates();
             if (sameUser) {
                 assertThat(duplicates).containsOnly(buyers.get("1"));
             }

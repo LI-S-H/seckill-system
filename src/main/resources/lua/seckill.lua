@@ -1,10 +1,21 @@
--- KEYS[1] 活动 Hash，KEYS[2] 购买记录 Hash，KEYS[3] 待投递 ZSet
--- ARGV[1] 用户 ID，ARGV[2] 候选订单 ID，ARGV[3] 首次重试延迟毫秒数
--- ID 始终按字符串处理，不能用 tonumber 转换长整型订单号。
+-- KEYS 依次为活动 Hash、购买记录 Hash、待投递 ZSet、跨活动共享的 UTC 当日订单序列。
+-- ARGV 依次为用户 ID、首次重试延迟毫秒数、序列键对应的 UTC 天数、订单纪元秒。
 
--- 1. 写入前检查参数和键类型。Lua 运行时错误不会撤销已执行的写命令。
-if #KEYS < 3 or #ARGV < 3 or ARGV[1] == "" or ARGV[2] == "" or not string.match(ARGV[3], "^[1-9]%d*$") or #ARGV[3] > 16 then
-    return {6} -- 参数缺失或重试延迟不是数字
+-- 将 2^32 拆成 4294 * 10^6 + 967296。各段均小于 2^53，完整订单号只以字符串传递。
+local function orderId(seconds, sequence)
+    local low = seconds * 967296 + sequence
+    local high = seconds * 4294 + math.floor(low / 1000000)
+    if high == 0 then
+        return tostring(low)
+    end
+    return string.format("%.0f%06d", high, low % 1000000)
+end
+
+local epoch = tonumber(ARGV[4])
+local day = tonumber(ARGV[3])
+if #KEYS ~= 4 or #ARGV ~= 4 or ARGV[1] == "" or not epoch or not day
+        or not string.match(ARGV[2], "^[1-9]%d*$") or #ARGV[2] > 16 then
+    return {6}
 end
 local activityType = redis.call("TYPE", KEYS[1]).ok
 if activityType == "none" then
@@ -53,14 +64,32 @@ local expireAt = redis.call("PEXPIRETIME", KEYS[1])
 if expireAt <= endTime then
     return {6}
 end
-local retryAt = now + tonumber(ARGV[3])
-local member = ARGV[1] .. ":" .. ARGV[2]
+-- 日序列与活动校验共用 Redis 时间。跨日时先通知 Java 换键，不能扣库存或消耗序列。
+local unixSeconds = tonumber(timeArr[1])
+local redisDay = math.floor(unixSeconds / 86400)
+if day ~= redisDay then
+    return {7, redisDay}
+end
+local seconds = unixSeconds - epoch
+if seconds < 0 or seconds > 2147483647 then
+    return {6}
+end
+
+-- 先拒绝损坏或已耗尽的序列，避免溢出到时间位。脚本内检查和递增之间不会插入其他请求。
+local current = redis.pcall("GET", KEYS[4])
+if current and (type(current) ~= "string" or not string.match(current, "^%d+$")
+        or (#current > 1 and string.sub(current, 1, 1) == "0") or tonumber(current) >= 4294967295) then
+    return {6}
+end
+local id = orderId(seconds, redis.call("INCR", KEYS[4]))
+local retryAt = now + tonumber(ARGV[2])
+local member = ARGV[1] .. ":" .. id
 
 -- 5. 首次创建购买记录时同步活动的绝对过期时间，待投递记录独立保留。
 redis.call("HINCRBY", KEYS[1], "stock", -1)
-redis.call("HSET", KEYS[2], ARGV[1], ARGV[2])
+redis.call("HSET", KEYS[2], ARGV[1], id)
 if orderType == "none" then
     redis.call("PEXPIREAT", KEYS[2], expireAt)
 end
 redis.call("ZADD", KEYS[3], retryAt, member)
-return {0, ARGV[2]}
+return {0, id}
