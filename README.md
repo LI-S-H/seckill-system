@@ -79,10 +79,17 @@ flowchart TD
     Y -->|身份一致且创建失败| V["Lua 核对购买标记后返还库存"]
     Y -->|身份一致且待支付、已支付或已取消| W["仅清理对应异常记录"]
     Y -->|身份冲突或状态未知| U["保留记录并告警"]
-    MQ --> H["批次内去重，按活动分组"]
+    MQ -->|下单队列| L["按队列拉取，默认间隔 60 ms、上限 32 条"]
+    L --> H["每个消费任务最多 20 条，去重后按活动分组"]
     H --> I["每组独立事务先插单，再合并扣库存"]
     I --> J[("MySQL")]
     K["用户查询本人订单"] --> J
+    I -->|提交成功| T["按活动合并新订单号，异步发送延迟提醒"]
+    T --> TC["逐单检查支付状态和到期时间"]
+    SC["定时扫描过期待支付订单"] --> TC
+    TC -->|到期且未支付| CA["取消事务消息"]
+    CA --> TX["本地事务条件取消订单，归还 MySQL 库存"]
+    TX -->|提交或回查确认| RE["释放消费者核对订单号，Lua 恢复库存并清除标记"]
 ```
 
 ### 一件库存如何变成一笔订单
@@ -108,9 +115,9 @@ flowchart TD
 
 ### 批量下单与冲突处理
 
-[消费者](src/main/java/com/seckill/mq/consumer/OrderCreateConsumer.java) 默认每次最多拉取 32 条，每个消费任务最多处理 20 条。消息不足一批时直接处理。先按订单号、活动 ID 和用户 ID 去重，再按活动分组。每组调用独立的[下单事务](src/main/java/com/seckill/service/OrderTransactionService.java)，沿用预扣时的资格，即使消费时活动已结束也可创建订单。
+[消费者](src/main/java/com/seckill/mq/consumer/OrderCreateConsumer.java) 默认每次最多拉取 32 条，每个消费任务最多处理 20 条。收到非空结果后立即提交消费任务，同一队列等待 60 ms 再发起下一次拉取。通过 `SECKILL_ORDER_PULL_INTERVAL_MS` 配置非负毫秒数，设为 0 可立即拉取。该参数只影响下单消费者。先按订单号、活动 ID 和用户 ID 去重，再按活动分组。每组调用独立的[下单事务](src/main/java/com/seckill/service/OrderTransactionService.java)，沿用预扣时的资格，即使消费时活动已结束也可创建订单。
 
-例如同场 12 笔订单只查一次商品和价格，执行一次多行插入，再以 `stock >= 12` 为条件一次扣减 12 件。插入行数不符或扣减失败会回滚该组。事务提交后，只为新订单逐笔异步发送超时提醒。
+例如同场 12 笔订单只查一次商品和价格，执行一次多行插入，再以 `stock >= 12` 为条件一次扣减 12 件。插入行数不符或扣减失败会回滚该组。每个活动分组只发一条异步超时提醒，`orderIds` 为本次提交成功的订单号字符串数组。逐条降级时也只收集成功订单，重复消息不再发送提醒。
 
 | 消费结果 | 处理方式 |
 | --- | --- |
@@ -204,7 +211,7 @@ sequenceDiagram
 
 **取消接口成功后，购买资格可能仍在释放中。** [释放脚本](src/main/resources/lua/cancel_order.lua) 只在购买标记指向本单时恢复一件库存并删除标记。标记已指向新订单时保留新单。标记缺失按重复释放确认并告警，避免重复加库存。若标记因异常丢失，仍需核对库存。
 
-[超时提醒](src/main/java/com/seckill/mq/producer/OrderTimeoutProducer.java) 使用固定延迟等级，默认 15，部署时应核对 Broker 的等级映射。提前到达的提醒不能提前关单。提醒丢失时，扫描任务每轮间隔 30 秒，按 `(expire_time, id)` 升序读取过期未支付订单，每批最多 500 条，每轮最多 20 批。持续失败的早期订单可能占用后续轮次的处理额度。
+[超时提醒](src/main/java/com/seckill/mq/producer/OrderTimeoutProducer.java) 使用固定延迟等级，默认 15，部署时应核对 Broker 的等级映射。提前到达的提醒不能提前关单。消费者逐单取消，单笔失败会记录日志并继续，处理完整批后确认消费。开启云端取消后默认启用到期扫描，可用 `SECKILL_TIMEOUT_SCAN_ENABLED` 覆盖。至少保留一个具备取消能力的扫描实例，否则提前到达或处理失败的提醒可能无法再次触发关单。扫描任务每轮间隔 30 秒，按 `(expire_time, id)` 升序读取过期未支付订单，每批最多 500 条，每轮最多 20 批。持续失败的早期订单可能占用后续轮次的处理额度。
 
 <a id="start"></a>
 ## 🚀 快速开始
@@ -234,13 +241,14 @@ mvn.cmd package
 java -jar target/seckill-system-0.0.1-SNAPSHOT.jar
 ```
 
-**完整下单模式**需要启用 [cloud 配置](src/main/resources/application-cloud.yml) 和消费者开关。只启用 cloud 时，本进程只生产消息。请使用单独的测试 Topic 和消费组，确保 Broker 上已创建对应 Topic。以下示例开启补投、取消、库存释放和两种超时触发方式。请分别创建下单、取消、超时提醒和异常核对四个 Topic。异常 Topic 不带标签，没有自动消费者。旧版本发布的活动需要先核对全局活动登记和待投递记录，任务只扫描已登记的活动。
+**完整下单模式**需要启用 [cloud 配置](src/main/resources/application-cloud.yml) 和消费者开关。只启用 cloud 时，本进程只生产消息。升级后提醒格式由 `orderId` 变为 `orderIds`，切换前请排空旧提醒或使用新的提醒 Topic 和消费组。请使用单独的测试 Topic 和消费组，确保 Broker 上已创建对应 Topic。以下示例开启补投、取消、库存释放和两种超时触发方式。请分别创建下单、取消、超时提醒和异常核对四个 Topic。异常 Topic 不带标签，没有自动消费者。旧版本发布的活动需要先核对全局活动登记和待投递记录，任务只扫描已登记的活动。
 
 ```powershell
 $env:ROCKETMQ_NAME_SERVER = Read-Host 'NameServer 地址（主机:端口）'
 $env:SECKILL_ORDER_TOPIC = Read-Host '下单 Topic'
 $env:SECKILL_ORDER_CONFLICT_TOPIC = Read-Host '异常核对 Topic'
 $env:SECKILL_ORDER_PULL_BATCH_SIZE = '32'
+$env:SECKILL_ORDER_PULL_INTERVAL_MS = '60'
 $env:SECKILL_ORDER_CONSUME_BATCH_SIZE = '20'
 $env:SECKILL_ORDER_CONSUMER_GROUP = Read-Host '测试消费组'
 $env:SECKILL_ORDER_CONSUMER_ENABLED = 'true'
@@ -393,9 +401,20 @@ $first.orderId -eq $again.orderId
 | 取消事务提交后返回 UNKNOWN | 约 22 秒后 Broker 回查确认取消，库存恢复 |
 | Lua 释放后、确认消费前抛出异常 | 重投命中标记缺失分支，两端库存均为 100，未重复归还 |
 
-本阶段在隔离 MySQL 和 Redis 上完成 132 项回归测试，全部通过，无跳过。
+批量提醒联调中，80 单合并为 18 条提醒。人为阻断 12 笔取消后，其余 68 笔正常关单。解除故障后，下一轮扫描取消剩余 12 笔，两端库存均恢复到 80。
+
+最近一次隔离环境回归共 141 项，全部通过，无跳过。
 
 ### 批量下单压测
+
+本地 Docker RocketMQ，100 个 JMeter 线程各提交 100 笔有效抢购。下单拉取间隔 60 ms，拉取上限 32 条，消费上限 20 条。
+
+| 场景 | HTTP 请求/秒 | 预扣成功数/秒 | 落库单/秒 | 预扣到提交 P95 |
+| --- | ---: | ---: | ---: | ---: |
+| 控制入口速率 | 1,084 | 1,090 | 1,085 | 96 ms |
+| 取消发压间隔，四轮中吞吐最高的一轮 | 2,477 | 2,548 | 1,550 | 2,428 ms |
+
+落库吞吐按首笔 Redis 预扣成功至最后一笔 MySQL 事务提交计算。不限速四轮为 1,073～1,550 单/秒。最快一轮在最后一笔预扣完成时仍有 7,346 笔未提交。详见[拉取间隔对照和突发压测](perf/batch-orders.md#local-pull)。
 
 50 个 JMeter 线程向同一活动提交 1,000 笔有效订单。三轮中位数显示，消费上限从 1 调到 20 后，预扣到事务提交的 P95 从 3,112 ms 降到 367 ms，整轮落库吞吐量从 205.6 提高到 586.7 单/秒。详见[云端批量下单压测报告](perf/batch-orders.md)，其中分别统计了 HTTP 响应、消息排队、落库和提醒确认。
 
@@ -403,4 +422,4 @@ $first.orderId -eq $again.orderId
 ## 🧩 后续规划
 
 - **消费死信处理**。核对消费重试耗尽的订单，补齐生产者已收到确认后发生的消费失败。
-- **性能验证**。记录抢购吞吐量、P99 延迟、消息积压和订单可查询时间，核对最终库存。
+- **持续负载验证**。按不同到达速率长时间运行，观察积压能否清空及下单到订单可查询的耗时。

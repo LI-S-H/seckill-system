@@ -36,4 +36,4 @@ python -B perf/baseline.py --jmeter E:\Develop\apache-jmeter-5.6.3 --threads 20 
 
 如需学习计划结构，可用 JMeter GUI 打开 perf/reserve.jmx，查看线程组、CSV 数据源、请求头和响应分类脚本。实际执行请使用上面的 Python 命令，它会传入动态端口和活动 ID 并生成对应会话。
 
-下一轮测订单落库延迟时需要独立的 RocketMQ 测试 Topic 和消费组，同时记录预扣、发送确认、消费开始、数据库提交时间。当前脚本不包含该模式。
+包含 RocketMQ 的下单、超时取消和拉取间隔实验见[异步下单压测报告](batch-orders.md)。这些实验使用独立 Topic 和消费组，另行记录预扣、发送确认、消费开始和事务提交时间。当前脚本只测预扣。
