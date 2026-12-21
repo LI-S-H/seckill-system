@@ -50,6 +50,9 @@ public class OrderCreateConsumer implements RocketMQListener<OrderCreateMessage>
     private final ObjectMapper json;
     private final OrderConflictProducer conflicts;
 
+    @Value("${seckill.mq.pull-interval-ms}")
+    private long pullIntervalMs;
+
     @Value("${seckill.mq.pull-batch-size}")
     private int pullSize;
 
@@ -59,6 +62,11 @@ public class OrderCreateConsumer implements RocketMQListener<OrderCreateMessage>
     /** 复用 Spring 创建的客户端，保留每次并发回调的完整消息列表。 */
     @Override
     public void prepareStart(DefaultMQPushConsumer consumer) {
+        if (pullIntervalMs < 0) {
+            throw new IllegalArgumentException("seckill.mq.pull-interval-ms 不能为负数");
+        }
+        // 让同一队列在两次拉取间自然积累消息，减少小批次对库存行的竞争。
+        consumer.setPullInterval(pullIntervalMs);
         consumer.setPullBatchSize(pullSize);
         consumer.setConsumeMessageBatchMaxSize(batchSize);
         consumer.setMessageListener((MessageListenerConcurrently) this::consumeBatch);

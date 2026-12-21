@@ -7,6 +7,8 @@ seckill:
     consumer-enabled: ${SECKILL_ORDER_CONSUMER_ENABLED:false}
     consumer-group: ${SECKILL_ORDER_CONSUMER_GROUP:seckill-order-consumer-develop}
     order-topic: ${SECKILL_ORDER_TOPIC:seckill-order-create-develop}
+    # 下单队列拉到消息后，等待指定毫秒数再发起下一次拉取。0 表示立即拉取。
+    pull-interval-ms: ${SECKILL_ORDER_PULL_INTERVAL_MS:60}
     pull-batch-size: ${SECKILL_ORDER_PULL_BATCH_SIZE:32}
     consume-batch-size: ${SECKILL_ORDER_CONSUME_BATCH_SIZE:20}
     conflict-topic: ${SECKILL_ORDER_CONFLICT_TOPIC:seckill-order-conflict-develop}

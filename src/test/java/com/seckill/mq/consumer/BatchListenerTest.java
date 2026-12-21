@@ -17,6 +17,7 @@ import java.util.List;
 
 import static org.apache.rocketmq.client.consumer.listener.ConsumeConcurrentlyStatus.*;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.*;
 
 class BatchListenerTest {
@@ -25,6 +26,15 @@ class BatchListenerTest {
     private final OrderCreateConsumer consumer = spy(new OrderCreateConsumer(mock(OrderTransactionService.class),
             mock(SeckillOrderMapper.class), new DefaultListableBeanFactory().getBeanProvider(OrderTimeoutProducer.class),
             json, conflicts));
+
+    @Test
+    void rejectsNegativePullInterval() {
+        var client = new DefaultMQPushConsumer("invalid-interval");
+        ReflectionTestUtils.setField(consumer, "pullIntervalMs", -1L);
+        assertThatThrownBy(() -> consumer.prepareStart(client))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("pull-interval-ms");
+    }
 
     private MessageListenerConcurrently register() {
         var client = new DefaultMQPushConsumer("local-test");

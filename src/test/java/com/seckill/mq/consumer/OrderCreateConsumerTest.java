@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.seckill.mapper.SeckillOrderMapper;
 import com.seckill.mq.producer.OrderConflictProducer;
 import com.seckill.service.OrderTransactionService;
+import org.apache.rocketmq.client.consumer.DefaultMQPushConsumer;
 import org.apache.rocketmq.spring.annotation.RocketMQMessageListener;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
@@ -30,6 +31,26 @@ class OrderCreateConsumerTest {
                 .run(ctx -> assertThat(ctx).doesNotHaveBean(OrderCreateConsumer.class));
         runner.withPropertyValues("spring.profiles.active=cloud", "seckill.mq.consumer-enabled=false")
                 .run(ctx -> assertThat(ctx).doesNotHaveBean(OrderCreateConsumer.class));
+    }
+
+    @Test
+    void usesDefaultPullIntervalAndAllowsImmediatePulls() {
+        var cloud = runner.withPropertyValues("spring.profiles.active=cloud", "seckill.mq.consumer-enabled=true");
+        cloud.run(ctx -> {
+            var client = new DefaultMQPushConsumer("interval-default");
+            ctx.getBean(OrderCreateConsumer.class).prepareStart(client);
+            assertThat(client.getPullInterval()).isEqualTo(60L);
+        });
+        cloud.withPropertyValues("SECKILL_ORDER_PULL_INTERVAL_MS=0").run(ctx -> {
+            var client = new DefaultMQPushConsumer("interval-zero");
+            ctx.getBean(OrderCreateConsumer.class).prepareStart(client);
+            assertThat(client.getPullInterval()).isZero();
+        });
+        cloud.withPropertyValues("SECKILL_ORDER_PULL_INTERVAL_MS=25").run(ctx -> {
+            var client = new DefaultMQPushConsumer("interval-custom");
+            ctx.getBean(OrderCreateConsumer.class).prepareStart(client);
+            assertThat(client.getPullInterval()).isEqualTo(25L);
+        });
     }
 
     @Test
