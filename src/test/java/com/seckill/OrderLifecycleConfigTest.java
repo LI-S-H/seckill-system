@@ -94,7 +94,6 @@ class OrderLifecycleConfigTest {
                         "seckill.mq.timeout-topic=test-timeout-topic",
                         "seckill.mq.timeout-consumer-group=test-timeout-group",
                         "seckill.order.timeout-reminder.enabled=true",
-                        "seckill.order.timeout-scan.enabled=true",
                         "seckill.order.timeout-scan.interval-ms=3600000")
                 .run(ctx -> {
                     assertThat(ctx).hasSingleBean(OrderCancelRocketMQTemplate.class);
@@ -134,6 +133,13 @@ class OrderLifecycleConfigTest {
                     assertThat(ctx.getEnvironment().resolveRequiredPlaceholders(scheduled.fixedDelayString()))
                             .isEqualTo("3600000");
                 });
+    }
+
+    @Test
+    void allowsDisablingScanOnOtherCloudInstances() {
+        runner.withPropertyValues("spring.profiles.active=cloud", "seckill.mq.cancel-enabled=true",
+                        "SECKILL_TIMEOUT_SCAN_ENABLED=false")
+                .run(ctx -> assertThat(ctx).doesNotHaveBean(OrderTimeoutJob.class));
     }
 
     @Test

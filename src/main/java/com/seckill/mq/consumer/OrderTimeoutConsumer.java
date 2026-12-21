@@ -26,19 +26,17 @@ import org.springframework.stereotype.Component;
 public class OrderTimeoutConsumer implements RocketMQListener<OrderTimeoutMessage> {
     private final SeckillOrderService orderService;
 
-    /** 消费超时提醒，按主库状态决定 ACK、交给扫描或调用统一取消入口。 */
+    /** 逐单检查主库状态。单笔异常留给到期扫描，避免重投整批提醒。 */
     @Override
     public void onMessage(OrderTimeoutMessage message) {
-        // 统一入口一次读取状态与数据库到期标志，提前到达的消息由到期扫描兜底。
-        long orderId = message.orderId();
-        OrderCancelResult result = orderService.cancel(orderId, null, OrderCancelReason.TIMEOUT);
-        switch (result) {
-            case CANCELLED, ALREADY_CANCELLED, PAID, FAILED, NOT_FOUND, NOT_DUE ->
-                    log.info("订单 {} 超时取消结果 {}，确认消息", orderId, result);
-            case UNAVAILABLE, UNKNOWN -> {
-                // 半消息未发出或结果未知，不能静默确认，抛异常触发有界重试，耗尽进死信。
-                log.error("订单 {} 超时取消结果 {}，触发重试", orderId, result);
-                throw new IllegalStateException("订单 " + orderId + " 超时取消结果 " + result + "，需要重试");
+        for (long orderId : message.orderIds()) {
+            try {
+                OrderCancelResult result = orderService.cancel(orderId, null, OrderCancelReason.TIMEOUT);
+                if (result == OrderCancelResult.UNAVAILABLE || result == OrderCancelResult.UNKNOWN) {
+                    log.warn("订单 {} 超时取消结果 {}，待支付订单由扫描重查", orderId, result);
+                }
+            } catch (RuntimeException e) {
+                log.error("订单 {} 超时取消异常，待支付订单由扫描重查", orderId, e);
             }
         }
     }

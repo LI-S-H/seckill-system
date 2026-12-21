@@ -30,29 +30,29 @@ public class OrderTimeoutProducer {
     @Value("${seckill.order.timeout-reminder.delay-level:15}")
     private int delayLevel;
 
-    /** 将超时提醒包装为 Spring 消息，业务键使用原订单号。 */
+    /** 将超时提醒包装为 Spring 消息，使用首笔订单号定位该批提醒。 */
     static Message<OrderTimeoutMessage> buildMessage(OrderTimeoutMessage message) {
         return MessageBuilder.withPayload(message)
-                .setHeader(RocketMQHeaders.KEYS, Long.toString(message.orderId()))
+                .setHeader(RocketMQHeaders.KEYS, message.orderIds().getFirst().toString())
                 .build();
     }
 
     /** 发送订单超时提醒延迟消息。 */
     public void send(OrderTimeoutMessage message) {
-        long orderId = message.orderId();
+        var orderIds = message.orderIds();
         int level = delayLevel >= 1 && delayLevel <= 18 ? delayLevel : 15;
         // 提醒只作加速，异步结果不影响原订单消费，也不做业务层重投。
         rocketMQTemplate.asyncSend(topic, buildMessage(message), new SendCallback() {
             @Override
             public void onSuccess(SendResult result) {
                 if (result == null || result.getSendStatus() != SendStatus.SEND_OK) {
-                    log.debug("订单 {} 超时提醒未确认，等待到期扫描", orderId);
+                    log.debug("订单 {} 超时提醒未确认，等待到期扫描", orderIds);
                 }
             }
 
             @Override
             public void onException(Throwable cause) {
-                log.debug("订单 {} 超时提醒发送异常，等待到期扫描", orderId, cause);
+                log.debug("订单 {} 超时提醒发送异常，等待到期扫描", orderIds, cause);
             }
         }, 3000L, level);
     }

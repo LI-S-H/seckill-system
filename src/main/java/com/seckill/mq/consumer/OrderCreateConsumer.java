@@ -99,28 +99,26 @@ public class OrderCreateConsumer implements RocketMQListener<OrderCreateMessage>
 
     /** 批次编排不加外层事务。正常返回表示所有有效消息都已落库、确认重复或转移成功。 */
     void processOrders(List<OrderCreateMessage> messages) {
-        if (messages.size() == 1) {
-            onMessage(messages.getFirst());
-            return;
-        }
-        // 用 LinkedHashSet 按三字段去重，再按 activityId 分组。单条组调用 onMessage。
         LinkedHashSet<OrderCreateMessage> uniqueOrders = new LinkedHashSet<>(messages);
         Map<Long, List<OrderCreateMessage>> groups = new LinkedHashMap<>();
         for (OrderCreateMessage order : uniqueOrders) {
             groups.computeIfAbsent(order.activityId(), id -> new ArrayList<>()).add(order);
         }
-        // 单条组走 onMessage，多条组走 processGroup；单组失败不阻塞后续分组，全部处理完统一抛出。
         RuntimeException failure = null;
         for (List<OrderCreateMessage> group : groups.values()) {
+            List<Long> committed = new ArrayList<>(group.size());
             try {
                 if (group.size() == 1) {
-                    onMessage(group.getFirst());
+                    insertOne(group.getFirst(), committed);
                 } else {
-                    processGroup(group);
+                    processGroup(group, committed);
                 }
             } catch (RuntimeException e) {
                 log.error("下单分组未完成，activityId={}，数量={}", group.getFirst().activityId(), group.size(), e);
                 failure = merge(failure, e);
+            } finally {
+                // 逐条降级时可能仅部分事务提交，创建消息重试时这些订单会被幂等过滤。
+                sendTimeoutMessage(committed);
             }
         }
         if (failure != null) {
@@ -129,15 +127,15 @@ public class OrderCreateConsumer implements RocketMQListener<OrderCreateMessage>
     }
 
     /** 同场次批量下单：首次批量 → 唯一冲突核对后二次批量 → 补插仍失败或库存不足逐条降级。 */
-    private void processGroup(List<OrderCreateMessage> group) {
+    private void processGroup(List<OrderCreateMessage> group, List<Long> committed) {
         RuntimeException unresolved = null;
         try {
             transactions.createOrders(group);
-            group.forEach(this::sendTimeoutMessage);
+            group.forEach(order -> committed.add(order.orderId()));
             return;
         } catch (StockInsufficientException e) {
             log.warn("同场次批量扣库存不足，逐条降级，activityId={}", group.getFirst().activityId());
-            unresolved = degrade(group);
+            unresolved = degrade(group, committed);
         } catch (DuplicateKeyException e) {
             log.warn("同场次批量插单唯一冲突，核对后补插，activityId={}", group.getFirst().activityId());
             // 整批已回滚：三字段一致幂等结束，同号异身份转异常 Topic，缺失项保留待补插。
@@ -161,14 +159,14 @@ public class OrderCreateConsumer implements RocketMQListener<OrderCreateMessage>
             if (!missing.isEmpty()) {
                 try {
                     if (missing.size() == 1) {
-                        onMessage(missing.getFirst());
+                        insertOne(missing.getFirst(), committed);
                     } else {
                         transactions.createOrders(missing);
-                        missing.forEach(this::sendTimeoutMessage);
+                        missing.forEach(order -> committed.add(order.orderId()));
                     }
                 } catch (DuplicateKeyException | StockInsufficientException retryFailure) {
                     log.warn("同场次补插仍未成功，逐条降级，数量={}", missing.size());
-                    unresolved = merge(unresolved, degrade(missing));
+                    unresolved = merge(unresolved, degrade(missing, committed));
                 }
             }
         }
@@ -177,12 +175,12 @@ public class OrderCreateConsumer implements RocketMQListener<OrderCreateMessage>
         }
     }
 
-    /** 逐条降级：库存不足由 onMessage 转异常 Topic；基础设施异常继续后续订单并汇总返回。 */
-    private RuntimeException degrade(List<OrderCreateMessage> batch) {
+    /** 逐条降级：库存不足由 insertOne 转异常 Topic；基础设施异常继续后续订单并汇总返回。 */
+    private RuntimeException degrade(List<OrderCreateMessage> batch, List<Long> committed) {
         RuntimeException unresolved = null;
         for (OrderCreateMessage order : batch) {
             try {
-                onMessage(order);
+                insertOne(order, committed);
             } catch (RuntimeException e) {
                 log.error("降级处理订单失败，orderId={}", order.orderId(), e);
                 unresolved = merge(unresolved, e);
@@ -206,6 +204,11 @@ public class OrderCreateConsumer implements RocketMQListener<OrderCreateMessage>
     /** 单条组和降级订单共用。已提交的同身份订单不再扣库存，也不重复发送超时提醒。 */
     @Override
     public void onMessage(OrderCreateMessage message) {
+        processOrders(List.of(message));
+    }
+
+    /** 仅事务成功返回才加入提醒，重复订单和转入人工核对的订单均跳过。 */
+    private void insertOne(OrderCreateMessage message, List<Long> committed) {
         try {
             transactions.createOrder(message);
         } catch (DuplicateKeyException e) {
@@ -220,15 +223,18 @@ public class OrderCreateConsumer implements RocketMQListener<OrderCreateMessage>
             conflicts.send(message, Reason.STOCK_INSUFFICIENT);
             return;
         }
-        sendTimeoutMessage(message);
+        committed.add(message.orderId());
     }
 
     /** 仅通知本次事务新建的订单，提交提醒失败由超时扫描兜底。 */
-    private void sendTimeoutMessage(OrderCreateMessage message) {
+    private void sendTimeoutMessage(List<Long> committed) {
+        if (committed.isEmpty()) {
+            return;
+        }
         try {
-            timeoutProducers.ifAvailable(producer -> producer.send(new OrderTimeoutMessage(message.orderId())));
+            timeoutProducers.ifAvailable(producer -> producer.send(new OrderTimeoutMessage(committed)));
         } catch (RuntimeException e) {
-            log.debug("订单 {} 超时提醒未提交", message.orderId(), e);
+            log.warn("订单 {} 超时提醒未提交，等待到期扫描", committed, e);
         }
     }
 }

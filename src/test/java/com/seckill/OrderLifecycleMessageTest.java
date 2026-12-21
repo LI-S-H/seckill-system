@@ -9,6 +9,7 @@ import org.springframework.messaging.Message;
 import org.springframework.messaging.support.MessageBuilder;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -28,11 +29,11 @@ class OrderLifecycleMessageTest {
     }
 
     @Test
-    void timeoutMessageOnlyContainsStringOrderId() throws Exception {
-        var tree = json.readTree(json.writeValueAsBytes(new OrderTimeoutMessage(900001L)));
+    void timeoutMessageContainsStringOrderIds() throws Exception {
+        var tree = json.readTree(json.writeValueAsBytes(new OrderTimeoutMessage(List.of(900001L))));
         assertThat(tree.size()).isEqualTo(1);
-        assertThat(tree.get("orderId").isTextual()).isTrue();
-        assertThat(tree.get("orderId").asText()).isEqualTo("900001");
+        assertThat(tree.get("orderIds").get(0).isTextual()).isTrue();
+        assertThat(tree.get("orderIds").get(0).asText()).isEqualTo("900001");
     }
 
     @Test
@@ -59,7 +60,17 @@ class OrderLifecycleMessageTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new OrderCancelMessage(900001, 1001, 2001, null))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new OrderTimeoutMessage(0))
+        assertThatThrownBy(() -> new OrderTimeoutMessage(List.of(0L)))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void rejectsEmptyOrDuplicateIdsAndFreezesSubmittedIds() {
+        assertThatThrownBy(() -> new OrderTimeoutMessage(List.of())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new OrderTimeoutMessage(List.of(1L, 1L))).isInstanceOf(IllegalArgumentException.class);
+        var ids = new java.util.ArrayList<>(List.of(1L, 2L));
+        var message = new OrderTimeoutMessage(ids);
+        ids.clear();
+        assertThat(message.orderIds()).containsExactly(1L, 2L);
     }
 }

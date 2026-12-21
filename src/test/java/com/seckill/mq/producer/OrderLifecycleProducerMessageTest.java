@@ -8,6 +8,7 @@ import org.apache.rocketmq.spring.support.RocketMQHeaders;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -26,12 +27,12 @@ class OrderLifecycleProducerMessageTest {
     }
 
     @Test
-    void timeoutMessageUsesOriginalOrderIdAsBusinessKeyAndTextPayload() throws Exception {
-        var message = OrderTimeoutProducer.buildMessage(new OrderTimeoutMessage(9007199254740993L));
+    void timeoutMessageUsesFirstOrderIdAsBusinessKeyAndTextPayload() throws Exception {
+        var message = OrderTimeoutProducer.buildMessage(new OrderTimeoutMessage(List.of(9007199254740993L, 102L)));
         assertThat(message.getHeaders().get(RocketMQHeaders.KEYS)).isEqualTo("9007199254740993");
         String body = new String(json.writeValueAsBytes(message.getPayload()), StandardCharsets.UTF_8);
         var tree = json.readTree(body);
-        assertThat(tree.get("orderId").isTextual()).isTrue();
-        assertThat(json.readValue(body, OrderTimeoutMessage.class)).isEqualTo(new OrderTimeoutMessage(9007199254740993L));
+        assertThat(tree.get("orderIds").get(1).isTextual()).isTrue();
+        assertThat(json.readValue(body, OrderTimeoutMessage.class)).isEqualTo(new OrderTimeoutMessage(List.of(9007199254740993L, 102L)));
     }
 }

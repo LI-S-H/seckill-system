@@ -25,6 +25,7 @@ import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.test.util.ReflectionTestUtils;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -42,7 +43,7 @@ class OrderLifecycleFixTest {
         var producer = new OrderTimeoutProducer(mq);
         ReflectionTestUtils.setField(producer, "topic", "test");
         ReflectionTestUtils.setField(producer, "delayLevel", level);
-        producer.send(new OrderTimeoutMessage(101));
+        producer.send(new OrderTimeoutMessage(List.of(101L)));
         verify(mq).asyncSend(eq("test"), any(Message.class), any(SendCallback.class), eq(3000L), eq(15));
     }
 

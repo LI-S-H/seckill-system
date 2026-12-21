@@ -52,8 +52,8 @@ seckill:
       # RocketMQ 固定延迟等级：15 对应默认 20 分钟，晚到不延长支付期限。
       delay-level: ${SECKILL_TIMEOUT_REMINDER_DELAY_LEVEL:15}
     timeout-scan:
-      # 默认关闭超时扫描兜底，按运行环境显式开启。
-      enabled: ${SECKILL_TIMEOUT_SCAN_ENABLED:false}
+      # 开启云端取消后默认扫描到期订单，独立部署时可显式覆盖。
+      enabled: ${SECKILL_TIMEOUT_SCAN_ENABLED:${seckill.mq.cancel-enabled:false}}
       interval-ms: 30000
       batch-size: 500
       max-batches-per-run: 20
