@@ -8,6 +8,7 @@
     <img src="https://img.shields.io/badge/MySQL-8.4-4479A1?logo=mysql&logoColor=white" alt="MySQL 8.4" />
     <img src="https://img.shields.io/badge/Redis-7-DC382D?logo=redis&logoColor=white" alt="Redis 7" />
     <img src="https://img.shields.io/badge/Apache-RocketMQ-D77310" alt="RocketMQ" />
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache 2.0" /></a>
   </p>
   <p>
     <a href="#overview">项目介绍</a> ·
@@ -419,3 +420,9 @@ $first.orderId -eq $again.orderId
 ### 抢购接口复测
 
 应用、JMeter 和 RocketMQ 同机运行。100 个线程每轮提交 20,000 次抢购请求，三轮接口吞吐量中位数为 **3,028 QPS**，最高为 **3,191 QPS**。三轮共 60,000 笔订单全部落库，待投递记录清零。详见[抢购接口复测](perf/batch-orders.md#http-retest)。
+
+## 开源协议
+
+本项目由维护者原创的代码及其对现有代码所作的原创修改采用 [Apache License 2.0](LICENSE)。第三方内容保留原有版权与许可条款。
+
+早期版本沿用的课程示例代码不在本次授权范围内。复用相关部分时，请核对原始来源的许可条件。
