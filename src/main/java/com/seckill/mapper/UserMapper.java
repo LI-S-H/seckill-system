@@ -4,12 +4,9 @@ import com.seckill.entity.User;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 
 /**
- * <p>
- *  Mapper 接口
- * </p>
+ * 用户 Mapper 接口。
  *
- * @author 虎哥
- * @since 2021-12-22
+ * @author LI-S-H
  */
 public interface UserMapper extends BaseMapper<User> {
 

@@ -11,12 +11,9 @@ import java.io.Serializable;
 import java.time.LocalDateTime;
 
 /**
- * <p>
+ * 用户实体。
  *
- * </p>
- *
- * @author 虎哥
- * @since 2021-12-22
+ * @author LI-S-H
  */
 @Data
 @EqualsAndHashCode(callSuper = false)
